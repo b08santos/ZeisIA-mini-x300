@@ -24,8 +24,8 @@ class OnnxSuperResolutionEngine : AutoCloseable {
 
   companion object {
     const val TILE_IN = 128
-    const val OVERLAP_IN = 16
-    const val STRIDE_IN = TILE_IN - OVERLAP_IN // 112
+    const val OVERLAP_IN = 12
+    const val STRIDE_IN = TILE_IN - OVERLAP_IN // 116
     const val EXPECTED_SCALE = 4
   }
 
@@ -45,8 +45,10 @@ class OnnxSuperResolutionEngine : AutoCloseable {
 
     val opts = OrtSession.SessionOptions().apply {
       setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-      setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(4, 6))
+      setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
+      setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(4, 8))
       setInterOpNumThreads(1)
+      runCatching { addConfigEntry("session.intra_op.allow_spinning", "1") }
     }
 
     val created = env.createSession(modelFile.absolutePath, opts)
@@ -88,6 +90,7 @@ class OnnxSuperResolutionEngine : AutoCloseable {
     var accumB: FloatArray? = null
     var accumW: FloatArray? = null
     var feather1D: FloatArray? = null
+    var reusableOutData: FloatArray? = null
 
     val tensorShape = longArrayOf(1L, 3L, TILE_IN.toLong(), TILE_IN.toLong())
 
@@ -136,7 +139,9 @@ class OnnxSuperResolutionEngine : AutoCloseable {
             }
 
             val outPlane = tileOutW * tileOutH
-            val outData = FloatArray(3 * outPlane)
+            val neededOutSize = 3 * outPlane
+            val outData = reusableOutData?.takeIf { it.size == neededOutSize }
+              ?: FloatArray(neededOutSize).also { reusableOutData = it }
             outTensor.floatBuffer.apply {
               rewind()
               get(outData)

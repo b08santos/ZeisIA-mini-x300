@@ -226,7 +226,12 @@ class ZoomEnhancementPipeline(
 
     var neuralSrApplied = false
     val baseSrBitmap = if (shouldRunLocalSr) {
-      val srTargetLong = if (totalZoom >= 15f) 768 else 896
+      val usingOnnx = superResolutionEngine.isUsingOnnxEngine(offlineAiModel)
+      val srTargetLong = when {
+        usingOnnx -> 576 // 576x432 -> 2304x1728 (~4MP 2K+) in ~20 tiles instead of 48 tiles (2.4x faster)
+        totalZoom >= 15f -> 672
+        else -> 768
+      }
       val srInput = if (fusedLong > srTargetLong) {
         val ratio = srTargetLong.toFloat() / fusedLong
         Bitmap.createScaledBitmap(
@@ -244,10 +249,10 @@ class ZoomEnhancementPipeline(
         srInput.recycle()
       }
 
-      // Extreme-zoom Pass 2: if 24x..100x ROI remained under 1280px even after Pass 1, run a second tiled pass
+      // Extreme-zoom Pass 2: only when 24x..100x tiny ROI remained under 1024px after Pass 1
       val pass1Long = max(pass1.width, pass1.height)
-      val upscaled = if (usedModel1 && totalZoom >= 24f && pass1Long < 1280) {
-        val pass2InLong = 512.coerceAtMost(pass1Long)
+      val upscaled = if (usedModel1 && totalZoom >= 24f && pass1Long < 1024) {
+        val pass2InLong = 448.coerceAtMost(pass1Long)
         val pass2In = if (pass1Long > pass2InLong) {
           val r = pass2InLong.toFloat() / pass1Long
           Bitmap.createScaledBitmap(

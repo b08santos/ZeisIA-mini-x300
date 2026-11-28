@@ -112,6 +112,10 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
     activeAcceleratorLabel
   }
 
+  fun isUsingOnnxEngine(preferredModel: OfflineAiModel): Boolean {
+    return localModelManager.resolveActiveOnnxModel(preferredModel) != null
+  }
+
   /**
    * Runs overlapping 128x128 -> 512x512 tiled 4x neural super-resolution.
    * Automatically uses downloaded FP32 ONNX Transformer weights (`4x-UltraSharpV2` DAT2 or

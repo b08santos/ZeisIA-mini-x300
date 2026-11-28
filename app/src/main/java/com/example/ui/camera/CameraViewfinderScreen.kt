@@ -268,10 +268,24 @@ fun CameraViewfinderScreen(
     }
   }
 
-  // Bind CameraX whenever lensFacing, captureMode, or previewView changes
-  LaunchedEffect(uiState.lensFacing, uiState.captureMode, previewView) {
+  val releaseCameraForAi = uiState.processingPhase == ProcessingPhase.ENHANCING_AI ||
+    uiState.processingPhase == ProcessingPhase.SAVING
+
+  // Bind CameraX whenever lensFacing, captureMode, or previewView changes; unbind during AI processing to save battery
+  LaunchedEffect(uiState.lensFacing, uiState.captureMode, previewView, releaseCameraForAi) {
     val pv = previewView ?: return@LaunchedEffect
     val mainExecutor = ContextCompat.getMainExecutor(context)
+    if (releaseCameraForAi) {
+      runCatching {
+        val provider = ProcessCameraProvider.getInstance(context).awaitResult(mainExecutor)
+        provider.unbindAll()
+      }
+      boundCamera = null
+      imageCapture = null
+      videoCapture = null
+      isCameraSwitching = false
+      return@LaunchedEffect
+    }
     isCameraSwitching = true
     try {
       runCatching {
@@ -540,10 +554,14 @@ fun CameraViewfinderScreen(
         }
       }
 
-      // Smooth crossfade veil during Foto <-> Vídeo Pro or lens switch + shutter flash
+      // Smooth crossfade veil during Foto <-> Vídeo Pro, camera power-off for AI, or shutter flash
       val switchVeilAlpha by animateFloatAsState(
-        targetValue = if (isCameraSwitching) 0.55f else 0f,
-        animationSpec = tween(240, easing = FastOutSlowInEasing),
+        targetValue = when {
+          releaseCameraForAi -> 0.82f
+          isCameraSwitching -> 0.55f
+          else -> 0f
+        },
+        animationSpec = tween(200, easing = FastOutSlowInEasing),
         label = "camera_switch_veil",
       )
       val overlayAlpha = maxOf(switchVeilAlpha, shutterFlash.value)
@@ -1175,6 +1193,13 @@ fun CameraViewfinderScreen(
             style = MaterialTheme.typography.labelLarge,
             color = Color.White,
           )
+          if (releaseCameraForAi) {
+            Text(
+              text = "Câmera desligada para economizar bateria",
+              style = MaterialTheme.typography.labelSmall,
+              color = com.example.ui.theme.InkMuted,
+            )
+          }
         }
       }
     }

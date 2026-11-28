@@ -462,7 +462,7 @@ fun SettingsBottomSheet(
             }
           }
           Text(
-            text = "Token Hugging Face (opcional e 100% grátis): evita fila ou limite diário de GPU anônima.",
+            text = "Token Hugging Face (opcional e 100% grátis, começa com hf_...): evita fila ou limite diário de GPU anônima.",
             style = MaterialTheme.typography.bodySmall,
             color = InkMuted,
           )
@@ -498,6 +498,24 @@ fun SettingsBottomSheet(
               modifier = Modifier.testTag("save_hf_token_button"),
             ) {
               Text("Salvar", style = MaterialTheme.typography.labelMedium)
+            }
+          }
+          val savedClean = settings.hfToken.trim().trim('"', '\'')
+          val draftClean = hfTokenDraft.trim().trim('"', '\'')
+          when {
+            draftClean.isNotBlank() && !draftClean.startsWith("hf_") -> {
+              Text(
+                text = "Aviso: use um token grátis do Hugging Face (começa com hf_...). Chaves AIza do Google não funcionam aqui.",
+                style = MaterialTheme.typography.labelSmall,
+                color = CoralError,
+              )
+            }
+            savedClean.startsWith("hf_") -> {
+              Text(
+                text = "Token Hugging Face ativo (${savedClean.take(6)}••••)",
+                style = MaterialTheme.typography.labelSmall,
+                color = ZeissGold,
+              )
             }
           }
         }

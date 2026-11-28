@@ -323,10 +323,22 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
   }
 
   fun setHfToken(token: String) {
+    val clean = token.trim().trim('"', '\'')
     viewModelScope.launch {
-      prefsRepository.setHfToken(token)
+      if (clean.isNotBlank() && !clean.startsWith("hf_")) {
+        _uiState.update {
+          it.copy(
+            errorMessage = "Token inválido: use um token grátis do Hugging Face (começa com hf_...). Chaves AIza do Google não funcionam nos servidores grátis.",
+          )
+        }
+        return@launch
+      }
+      prefsRepository.setHfToken(clean)
       _uiState.update {
-        it.copy(statusBanner = if (token.isBlank()) "Token Hugging Face removido" else "Token Hugging Face salvo")
+        it.copy(
+          errorMessage = null,
+          statusBanner = if (clean.isBlank()) "Token Hugging Face removido" else "Token Hugging Face salvo",
+        )
       }
     }
   }

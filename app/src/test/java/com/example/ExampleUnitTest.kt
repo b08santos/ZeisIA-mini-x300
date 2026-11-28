@@ -264,4 +264,101 @@ class ExampleUnitTest {
     assertEquals(4.0, payload.getDouble(4), 0.01)
     assertEquals(28, payload.getInt(5))
   }
+
+  @Test
+  fun gradio_parser_handles_unnamed_qwen_endpoints_and_queue_sse_completion() {
+    val unnamedInfo = """
+      {
+        "named_endpoints": {
+          "/toggle_ui": {
+            "parameters": [
+              {"parameter_name": "flag", "component": "Checkbox", "python_type": {"type": "bool"}}
+            ]
+          }
+        },
+        "unnamed_endpoints": {
+          "0": {
+            "parameters": [
+              {"parameter_name": "image", "component": "Image", "python_type": {"type": "filepath"}, "parameter_has_default": false},
+              {"parameter_name": "prompt", "component": "Textbox", "python_type": {"type": "str"}, "parameter_has_default": true, "parameter_default": ""}
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+
+    val ep = GradioApiParser.selectEndpointFromInfo(unnamedInfo)
+    assertNotNull(ep)
+    assertTrue(ep!!.isUnnamed)
+    assertEquals(0, ep.fnIndex)
+
+    val sseCompletedJson = """
+      {
+        "msg": "process_completed",
+        "success": true,
+        "output": {
+          "data": [
+            {"url": "https://qwen-qwen-image-edit.hf.space/gradio_api/file=/tmp/qwen_out.png"}
+          ]
+        }
+      }
+    """.trimIndent()
+
+    val step = GradioApiParser.parseQueueDataLine(sseCompletedJson, "https://qwen-qwen-image-edit.hf.space")
+    assertTrue(step is com.example.ai.QueueSseStep.Completed)
+    assertEquals(
+      "https://qwen-qwen-image-edit.hf.space/gradio_api/file=/tmp/qwen_out.png",
+      (step as com.example.ai.QueueSseStep.Completed).imageUrl,
+    )
+  }
+
+  @Test
+  fun gradio_parser_sanitizes_null_errors_adds_file_url_and_resolves_config_fn_index() {
+    val errFromLiteralNull = GradioApiParser.parseErrorMessage("null")
+    assertFalse(errFromLiteralNull.equals("null", ignoreCase = true))
+    assertTrue(errFromLiteralNull.isNotBlank())
+
+    val errFromNullJsonFields = GradioApiParser.parseErrorMessage("""{"message": null, "error": "GPU timeout"}""")
+    assertEquals("GPU timeout", errFromNullJsonFields)
+
+    val ep = GradioApiParser.selectEndpointFromInfo(
+      """
+      {
+        "named_endpoints": {
+          "/infer": {
+            "parameters": [
+              {"parameter_name": "images", "component": "Gallery", "python_type": {"type": "list[dict]"}, "parameter_has_default": false}
+            ]
+          }
+        }
+      }
+      """.trimIndent(),
+    )!!
+    val payload = GradioApiParser.buildCallDataArray(
+      endpoint = ep,
+      uploadedServerPath = "/tmp/gradio/abc/zoom_capture.jpg",
+      prompt = "redraw clean building",
+      negativePrompt = "blurry",
+      tuning = GradioApiParser.computeGenerativeTuning(20f, EnhancementPreset.NATURAL),
+      spaceBaseUrl = "https://qwen-qwen-image-edit-2511.hf.space",
+      fileSizeBytes = 12345,
+    )
+    val fileObj = payload.getJSONArray(0).getJSONObject(0).getJSONObject("image")
+    assertEquals(
+      "https://qwen-qwen-image-edit-2511.hf.space/gradio_api/file=/tmp/gradio/abc/zoom_capture.jpg",
+      fileObj.getString("url"),
+    )
+    assertEquals("image/jpeg", fileObj.getString("mime_type"))
+    assertEquals(12345, fileObj.getInt("size"))
+
+    val configJson = """
+      {
+        "dependencies": [
+          {"id": 0, "api_name": "toggle_ui"},
+          {"id": 4, "api_name": "infer"}
+        ]
+      }
+    """.trimIndent()
+    assertEquals(4, GradioApiParser.findFnIndexFromConfig(configJson, "/infer"))
+  }
 }

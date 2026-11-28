@@ -93,4 +93,34 @@ class ExampleRobolectricTest {
     val center = Color.red(fused.getPixel(23, 23))
     assertTrue("Expected fused bright square center to stay bright", center > 220)
   }
+
+  @Test
+  fun `subpixel drizzle upscales 2x and aligns shifted burst frames cleanly`() {
+    val w = 64
+    val h = 64
+    val frame1 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val frame2 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val frame3 = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+
+    for (y in 0 until h) {
+      for (x in 0 until w) {
+        val c1 = if (x in 22..40 && y in 22..40) Color.WHITE else Color.rgb(25, 35, 45)
+        val c2 = if (x in 23..41 && y in 22..40) Color.WHITE else Color.rgb(25, 35, 45)
+        val c3 = if (x in 22..40 && y in 23..41) Color.WHITE else Color.rgb(25, 35, 45)
+        frame1.setPixel(x, y, c1)
+        frame2.setPixel(x, y, c2)
+        frame3.setPixel(x, y, c3)
+      }
+    }
+
+    val drizzled = MultiFrameFusion.fuseSubpixelDrizzle(
+      frames = listOf(frame1, frame2, frame3),
+      drizzleScale = 2,
+      maxOutputLongEdge = 512,
+    )
+    assertEquals(w * 2, drizzled.width)
+    assertEquals(h * 2, drizzled.height)
+    val center = Color.red(drizzled.getPixel(62, 62))
+    assertTrue("Expected 2x drizzled bright center to stay bright", center > 215)
+  }
 }

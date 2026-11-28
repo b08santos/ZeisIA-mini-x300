@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -179,21 +180,26 @@ fun ZoomIAApp(viewModel: ZoomCameraViewModel = viewModel()) {
       AnimatedContent(
         targetState = uiState.activeScreen,
         transitionSpec = {
-          val enterSpec = tween<androidx.compose.ui.unit.IntOffset>(280, easing = FastOutSlowInEasing)
-          val fadeEnter = fadeIn(tween(240, easing = FastOutSlowInEasing))
-          val fadeExit = fadeOut(tween(200, easing = FastOutSlowInEasing))
+          val slideSpring = spring<androidx.compose.ui.unit.IntOffset>(
+            dampingRatio = 0.88f,
+            stiffness = 380f,
+          )
+          val fadeEnter = fadeIn(tween(220, easing = FastOutSlowInEasing))
+          val fadeExit = fadeOut(tween(180, easing = FastOutSlowInEasing))
           when (targetState) {
             ActiveScreen.RESULT -> {
-              (fadeEnter + scaleIn(initialScale = 0.94f, animationSpec = tween(280, easing = FastOutSlowInEasing)))
-                .togetherWith(fadeExit + scaleOut(targetScale = 1.03f, animationSpec = tween(220)))
+              (fadeEnter + scaleIn(
+                initialScale = 0.95f,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f),
+              )).togetherWith(fadeExit + scaleOut(targetScale = 1.02f, animationSpec = tween(190)))
             }
             ActiveScreen.GALLERY -> {
-              (slideInHorizontally(enterSpec) { it / 5 } + fadeEnter)
-                .togetherWith(slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -it / 6 } + fadeExit)
+              (slideInHorizontally(slideSpring) { it / 5 } + fadeEnter)
+                .togetherWith(slideOutHorizontally(slideSpring) { -it / 6 } + fadeExit)
             }
             ActiveScreen.CAMERA -> {
-              (slideInHorizontally(enterSpec) { -it / 6 } + fadeEnter)
-                .togetherWith(slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 5 } + fadeExit)
+              (slideInHorizontally(slideSpring) { -it / 6 } + fadeEnter)
+                .togetherWith(slideOutHorizontally(slideSpring) { it / 5 } + fadeExit)
             }
           }
         },
@@ -254,9 +260,15 @@ fun ZoomIAApp(viewModel: ZoomCameraViewModel = viewModel()) {
       if (uiState.showSettingsSheet) {
         SettingsBottomSheet(
           settings = uiState.settings,
+          modelDownloadStates = uiState.modelDownloadStates,
           aiAcceleratorLabel = uiState.aiAcceleratorLabel,
           hardwareMaxZoom = uiState.hardwareMaxZoom,
           onToggleCloudAi = viewModel::setCloudAiEnabled,
+          onSelectFreeCloudEngine = viewModel::setFreeCloudEngine,
+          onSaveHfToken = viewModel::setHfToken,
+          onSelectOfflineModel = viewModel::setOfflineAiModel,
+          onDownloadOfflineModel = viewModel::downloadOfflineModel,
+          onDeleteOfflineModel = viewModel::deleteOfflineModel,
           onToggleMultiFrame = viewModel::setMultiFrameEnabled,
           onToggleAutoSave = viewModel::setAutoSaveEnabled,
           onToggleGrid = viewModel::setGridEnabled,
@@ -346,7 +358,7 @@ private fun CameraPermissionGate(
           ) {
             PermissionFeatureRow(
               icon = Icons.Outlined.AutoAwesome,
-              text = "Real-ESRGAN+ 4x + Deconvolução Óptica 100% grátis no celular",
+              text = "UltraSharp V2 (DAT2), Swin2SR & IA Generativa Grátis na Nuvem",
             )
             PermissionFeatureRow(
               icon = Icons.Outlined.Lock,

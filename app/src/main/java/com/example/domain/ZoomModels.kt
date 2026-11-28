@@ -2,8 +2,8 @@ package com.example.domain
 
 import android.graphics.Bitmap
 import android.net.Uri
-import kotlin.math.ln
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.roundToInt
 
 enum class EnhancementPreset(val labelResName: String) {
@@ -34,6 +34,52 @@ enum class LensProfile {
   MACRO_TELE,
 }
 
+enum class OfflineAiModel(
+  val displayName: String,
+  val shortBadge: String,
+  val sizeMb: Int,
+  val fileName: String?,
+  val downloadUrl: String?,
+) {
+  AUTO(
+    displayName = "Automático (Melhor instalado)",
+    shortBadge = "AUTO",
+    sizeMb = 0,
+    fileName = null,
+    downloadUrl = null,
+  ),
+  ULTRASHARP_V2(
+    displayName = "4x-UltraSharpV2 (DAT2 Transformer)",
+    shortBadge = "UltraSharp V2",
+    sizeMb = 52,
+    fileName = "4x-UltraSharpV2_fp32_op17.onnx",
+    downloadUrl = "https://huggingface.co/Kim2091/UltraSharpV2/resolve/main/4x-UltraSharpV2_fp32_op17.onnx",
+  ),
+  SWIN2SR_REAL(
+    displayName = "Swin2SR RealWorld 4x (SwinV2)",
+    shortBadge = "Swin2SR",
+    sizeMb = 53,
+    fileName = "swin2sr_realworld_sr_x4.onnx",
+    downloadUrl = "https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/resolve/main/onnx/model.onnx",
+  ),
+  REAL_ESRGAN(
+    displayName = "Real-ESRGAN+ 4x (Embutido)",
+    shortBadge = "Real-ESRGAN+",
+    sizeMb = 17,
+    fileName = null,
+    downloadUrl = null,
+  ),
+}
+
+enum class FreeCloudEngine(
+  val displayName: String,
+  val shortBadge: String,
+) {
+  AUTO("Automático (Difusão → GigaGAN)", "IA Grátis"),
+  FINEGRAIN_DIFFUSION("Finegrain (Difusão + UltraSharp)", "Finegrain Difusão"),
+  AURASR_V2("AuraSR-v2 (GigaGAN 4x Rápido)", "AuraSR-v2"),
+}
+
 data class PipelineTelemetry(
   val totalZoom: Float,
   val hardwareZoom: Float,
@@ -43,6 +89,7 @@ data class PipelineTelemetry(
   val cloudEnhanced: Boolean = false,
   val lensProfile: LensProfile = LensProfile.TELEPHOTO,
   val acceleratorLabel: String,
+  val engineDisplayName: String = "",
   val inputWidth: Int,
   val inputHeight: Int,
   val outputWidth: Int,

@@ -215,12 +215,12 @@ fun CameraViewfinderScreen(
     }
   }
 
-  // Smooth interpolated digital magnification locked closely to the 120Hz half-moon dial
+  // 120Hz responsive spring for digital crop so preset jumps glide and finger drags track 1:1
   val smoothDigitalCrop by animateFloatAsState(
     targetValue = uiState.digitalCropFactor,
     animationSpec = spring(
-      dampingRatio = Spring.DampingRatioNoBouncy,
-      stiffness = Spring.StiffnessHigh,
+      dampingRatio = 0.90f,
+      stiffness = 820f,
     ),
     label = "smooth_digital_crop",
   )
@@ -411,26 +411,27 @@ fun CameraViewfinderScreen(
       targetDeckBottomPad = navBottom + 14.dp + (slack - topExtra) * 0.58f
     }
 
+    val resizeSpec = spring<Dp>(dampingRatio = 0.88f, stiffness = 360f)
     val animDeckBottomPad by animateDpAsState(
       targetValue = targetDeckBottomPad,
-      animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+      animationSpec = resizeSpec,
       label = "deck_bottom_pad",
     )
     val bottomChrome = animDeckBottomPad + deckHeight
 
     val animFrameW by animateDpAsState(
       targetValue = targetFrameW,
-      animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+      animationSpec = resizeSpec,
       label = "viewfinder_w",
     )
     val animFrameH by animateDpAsState(
       targetValue = targetFrameH,
-      animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+      animationSpec = resizeSpec,
       label = "viewfinder_h",
     )
     val animTopOffset by animateDpAsState(
       targetValue = targetTopOffset,
-      animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+      animationSpec = resizeSpec,
       label = "viewfinder_top",
     )
 
@@ -783,7 +784,7 @@ fun CameraViewfinderScreen(
         if (!isRecording) {
           val engineLabel = when {
             uiState.captureMode == CaptureMode.VIDEO -> uiState.videoQualityLabel
-            uiState.settings.cloudAiEnabled -> "NUVEM"
+            uiState.settings.cloudAiEnabled -> "IA GRÁTIS"
             else -> "OFFLINE"
           }
           Box(
@@ -841,15 +842,17 @@ fun CameraViewfinderScreen(
     // Zoom Radar Minimap inside top-right corner of live viewfinder
     androidx.compose.animation.AnimatedVisibility(
       visible = uiState.targetZoom >= 12f && uiState.captureMode == CaptureMode.PHOTO,
-      enter = fadeIn() + scaleIn(),
-      exit = fadeOut() + scaleOut(),
+      enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+        scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)),
+      exit = fadeOut(tween(160, easing = FastOutSlowInEasing)) +
+        scaleOut(targetScale = 0.84f, animationSpec = tween(160)),
       modifier = Modifier
         .align(Alignment.TopEnd)
         .padding(top = animTopOffset + 14.dp, end = 14.dp),
     ) {
       ZoomRadarMinimap(
         totalZoom = uiState.targetZoom,
-        digitalCropFactor = uiState.digitalCropFactor,
+        digitalCropFactor = smoothDigitalCrop,
       )
     }
 
@@ -1026,8 +1029,9 @@ fun CameraViewfinderScreen(
                 }
                 scope.launch {
                   val burstCount = when {
-                    !uiState.settings.multiFrameEnabled || uiState.targetZoom < 2f -> 1
-                    uiState.targetZoom >= 15f -> 5
+                    !uiState.settings.multiFrameEnabled || uiState.targetZoom < 1.8f -> 1
+                    uiState.targetZoom >= 12f -> 8
+                    uiState.targetZoom >= 3.5f -> 6
                     else -> 4
                   }
                   val frames = CameraCaptureHelper.captureBurst(cap, captureExecutor, burstCount)
@@ -1098,7 +1102,7 @@ fun CameraViewfinderScreen(
               Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(
                   imageVector = Icons.Outlined.AutoAwesome,
-                  contentDescription = if (aiOn) "IA Nuvem ativa" else "Motor Offline ativo",
+                  contentDescription = if (aiOn) "IA Grátis na Nuvem ativa" else "Motor Offline ativo",
                   tint = aiTint,
                   modifier = Modifier.size(16.dp),
                 )

@@ -64,13 +64,29 @@ import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.Size
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.ai.LocalModelManager
+import com.example.ai.ModelDownloadState
 import com.example.data.UserSettings
+import com.example.domain.FreeCloudEngine
+import com.example.domain.OfflineAiModel
 import com.example.domain.SavedPhotoItem
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
@@ -353,15 +369,23 @@ fun GalleryScreen(
 @Composable
 fun SettingsBottomSheet(
   settings: UserSettings,
+  modelDownloadStates: Map<OfflineAiModel, ModelDownloadState>,
   aiAcceleratorLabel: String,
   hardwareMaxZoom: Float,
   onToggleCloudAi: (Boolean) -> Unit,
+  onSelectFreeCloudEngine: (FreeCloudEngine) -> Unit,
+  onSaveHfToken: (String) -> Unit,
+  onSelectOfflineModel: (OfflineAiModel) -> Unit,
+  onDownloadOfflineModel: (OfflineAiModel) -> Unit,
+  onDeleteOfflineModel: (OfflineAiModel) -> Unit,
   onToggleMultiFrame: (Boolean) -> Unit,
   onToggleAutoSave: (Boolean) -> Unit,
   onToggleGrid: (Boolean) -> Unit,
   onDismiss: () -> Unit,
 ) {
   val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+  var hfTokenDraft by remember(settings.hfToken) { mutableStateOf(settings.hfToken) }
+
   ModalBottomSheet(
     onDismissRequest = onDismiss,
     sheetState = sheetState,
@@ -371,8 +395,9 @@ fun SettingsBottomSheet(
     Column(
       modifier = Modifier
         .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
         .padding(horizontal = 20.dp)
-        .padding(bottom = 28.dp),
+        .padding(bottom = 32.dp),
       verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
       Text(
@@ -388,6 +413,161 @@ fun SettingsBottomSheet(
         onCheckedChange = onToggleCloudAi,
         testTag = "toggle_cloud_ai",
       )
+
+      // Free Cloud Engine Selector + Optional Free Hugging Face Token
+      Surface(
+        color = ObsidianSurfaceHigh,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, OpticalBorder),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "Servidor IA Grátis (Nuvem)",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = ZeissGold,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            FreeCloudEngine.entries.forEach { engine ->
+              val selected = settings.freeCloudEngine == engine
+              Surface(
+                color = if (selected) ZeissGold else ObsidianSurface,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, if (selected) ZeissGold else OpticalBorder),
+                modifier = Modifier
+                  .weight(1f)
+                  .clip(RoundedCornerShape(50))
+                  .clickable { onSelectFreeCloudEngine(engine) }
+                  .testTag("cloud_engine_${engine.name.lowercase()}"),
+              ) {
+                Text(
+                  text = when (engine) {
+                    FreeCloudEngine.AUTO -> "Auto"
+                    FreeCloudEngine.FINEGRAIN_DIFFUSION -> "Difusão"
+                    FreeCloudEngine.AURASR_V2 -> "AuraSR"
+                  },
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                  color = if (selected) ObsidianBg else Color.White,
+                  textAlign = TextAlign.Center,
+                  maxLines = 1,
+                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                )
+              }
+            }
+          }
+          Text(
+            text = "Token Hugging Face (opcional e 100% grátis): evita fila ou limite diário de GPU anônima.",
+            style = MaterialTheme.typography.bodySmall,
+            color = InkMuted,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedTextField(
+              value = hfTokenDraft,
+              onValueChange = { hfTokenDraft = it },
+              placeholder = { Text("hf_... (opcional)", style = MaterialTheme.typography.bodySmall) },
+              singleLine = true,
+              visualTransformation = PasswordVisualTransformation(),
+              colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = ZeissGold,
+                unfocusedBorderColor = OpticalBorder,
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+              ),
+              modifier = Modifier
+                .weight(1f)
+                .testTag("hf_token_input"),
+            )
+            Button(
+              onClick = { onSaveHfToken(hfTokenDraft) },
+              colors = ButtonDefaults.buttonColors(
+                containerColor = ZeissGold,
+                contentColor = ObsidianBg,
+              ),
+              shape = RoundedCornerShape(12.dp),
+              contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+              modifier = Modifier.testTag("save_hf_token_button"),
+            ) {
+              Text("Salvar", style = MaterialTheme.typography.labelMedium)
+            }
+          }
+        }
+      }
+
+      // Offline ONNX Transformer Engines (100% Unlimited, Works Without Internet)
+      Surface(
+        color = ObsidianSurfaceHigh,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, OpticalBorder),
+      ) {
+        Column(
+          modifier = Modifier.padding(14.dp),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          Text(
+            text = "Motores Neurais Offline (Ilimitados)",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = ZeissGold,
+          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+          ) {
+            listOf(
+              OfflineAiModel.AUTO to "Auto",
+              OfflineAiModel.ULTRASHARP_V2 to "UltraSharp",
+              OfflineAiModel.SWIN2SR_REAL to "Swin2SR",
+              OfflineAiModel.REAL_ESRGAN to "ESRGAN+",
+            ).forEach { (model, label) ->
+              val selected = settings.offlineAiModel == model
+              val ready = model == OfflineAiModel.AUTO ||
+                model == OfflineAiModel.REAL_ESRGAN ||
+                modelDownloadStates[model] is ModelDownloadState.Ready
+              Surface(
+                color = if (selected) ZeissGold else ObsidianSurface,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, if (selected) ZeissGold else OpticalBorder),
+                modifier = Modifier
+                  .weight(1f)
+                  .clip(RoundedCornerShape(50))
+                  .clickable(enabled = ready) { onSelectOfflineModel(model) }
+                  .testTag("offline_model_${model.name.lowercase()}"),
+              ) {
+                Text(
+                  text = label,
+                  style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                  color = when {
+                    selected -> ObsidianBg
+                    ready -> Color.White
+                    else -> InkMuted.copy(alpha = 0.55f)
+                  },
+                  textAlign = TextAlign.Center,
+                  maxLines = 1,
+                  modifier = Modifier.padding(horizontal = 4.dp, vertical = 9.dp),
+                )
+              }
+            }
+          }
+
+          LocalModelManager.DOWNLOADABLE_MODELS.forEach { model ->
+            val state = modelDownloadStates[model] ?: ModelDownloadState.NotDownloaded
+            OfflineModelDownloadRow(
+              model = model,
+              state = state,
+              onDownload = { onDownloadOfflineModel(model) },
+              onDelete = { onDeleteOfflineModel(model) },
+            )
+          }
+        }
+      }
 
       SettingToggleRow(
         title = stringResource(R.string.settings_multiframe_title),
@@ -435,7 +615,7 @@ fun SettingsBottomSheet(
               color = Color.White,
             )
             Text(
-              text = "Limite nativo da lente/hardware detectado: ${String.format("%.1f", hardwareMaxZoom)}x • Acelerador IA: $aiAcceleratorLabel",
+              text = "Óptico máx: ${String.format("%.1f", hardwareMaxZoom)}x • Motor ativo: $aiAcceleratorLabel",
               style = MaterialTheme.typography.labelSmall,
               color = ZeissGold,
             )
@@ -447,6 +627,115 @@ fun SettingsBottomSheet(
           }
         }
       }
+    }
+  }
+}
+
+@Composable
+private fun OfflineModelDownloadRow(
+  model: OfflineAiModel,
+  state: ModelDownloadState,
+  onDownload: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(RoundedCornerShape(12.dp))
+      .background(ObsidianSurface)
+      .border(1.dp, OpticalBorder, RoundedCornerShape(12.dp))
+      .padding(10.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+        Text(
+          text = model.displayName,
+          style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+          color = Color.White,
+        )
+        val subtitle = when (state) {
+          is ModelDownloadState.Ready -> "Instalado no aparelho (${state.sizeMb} MB)"
+          is ModelDownloadState.Downloading ->
+            "Baixando ${String.format(Locale.US, "%.1f", state.downloadedMb)} / ${String.format(Locale.US, "%.0f", state.totalMb)} MB"
+          is ModelDownloadState.Error -> state.message
+          ModelDownloadState.NotDownloaded -> "FP32 Transformer • ${model.sizeMb} MB"
+        }
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = if (state is ModelDownloadState.Error) CoralError else InkMuted,
+        )
+      }
+
+      when (state) {
+        is ModelDownloadState.Ready -> {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.CheckCircle,
+              contentDescription = "Instalado",
+              tint = ZeissGold,
+              modifier = Modifier.size(18.dp),
+            )
+            IconButton(
+              onClick = onDelete,
+              modifier = Modifier.size(36.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.DeleteOutline,
+                contentDescription = "Excluir modelo",
+                tint = InkMuted,
+                modifier = Modifier.size(18.dp),
+              )
+            }
+          }
+        }
+        is ModelDownloadState.Downloading -> {
+          Text(
+            text = "${(state.progress * 100).toInt()}%",
+            style = MaterialTheme.typography.labelMedium,
+            color = ZeissGold,
+          )
+        }
+        ModelDownloadState.NotDownloaded, is ModelDownloadState.Error -> {
+          OutlinedButton(
+            onClick = onDownload,
+            border = BorderStroke(1.dp, ZeissGold),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.testTag("download_${model.name.lowercase()}"),
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.CloudDownload,
+              contentDescription = null,
+              tint = ZeissGold,
+              modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+              text = "Baixar",
+              style = MaterialTheme.typography.labelSmall,
+              color = ZeissGold,
+            )
+          }
+        }
+      }
+    }
+
+    if (state is ModelDownloadState.Downloading) {
+      LinearProgressIndicator(
+        progress = { state.progress },
+        color = ZeissGold,
+        trackColor = ObsidianSurfaceHigh,
+        modifier = Modifier.fillMaxWidth().height(4.dp),
+      )
     }
   }
 }

@@ -2,6 +2,9 @@ package com.example.ui.result
 
 import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -61,6 +64,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -100,6 +104,17 @@ fun EnhancementResultScreen(
   val context = LocalContext.current
   var splitFraction by remember { mutableFloatStateOf(0.5f) }
   var holdingOriginal by remember { mutableStateOf(false) }
+  var isDraggingDivider by remember { mutableStateOf(false) }
+  val animatedHoldSplit by animateFloatAsState(
+    targetValue = if (holdingOriginal) 1f else splitFraction,
+    animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f),
+    label = "compare_hold_split",
+  )
+  val handleScale by animateFloatAsState(
+    targetValue = if (isDraggingDivider) 1.16f else 1.0f,
+    animationSpec = spring(dampingRatio = 0.56f, stiffness = 560f),
+    label = "compare_handle_scale",
+  )
 
   val originalImage = remember(result.originalCropBitmap) {
     result.originalCropBitmap.asImageBitmap()
@@ -144,9 +159,12 @@ fun EnhancementResultScreen(
           color = Color.White,
         )
         val lensPrefix = if (result.telemetry.lensProfile == LensProfile.MACRO_TELE) "Macro • " else ""
+        val engineName = result.telemetry.engineDisplayName.ifBlank {
+          if (result.telemetry.cloudEnhanced) "IA Grátis" else "Super-IA 4x"
+        }
         val srTag = when {
-          result.telemetry.cloudEnhanced -> "${lensPrefix}Gemini Super-IA"
-          result.telemetry.neuralSrApplied -> "${lensPrefix}Real-ESRGAN+ 4x (${result.telemetry.acceleratorLabel})"
+          result.telemetry.cloudEnhanced -> "$lensPrefix$engineName"
+          result.telemetry.neuralSrApplied -> "$lensPrefix$engineName + Drizzle (${result.telemetry.acceleratorLabel})"
           else -> "${lensPrefix}Óptico Pro • Deconv"
         }
         Text(
@@ -198,7 +216,7 @@ fun EnhancementResultScreen(
         .border(1.dp, OpticalBorder, RoundedCornerShape(20.dp)),
     ) {
       val widthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-      val effectiveSplit = if (holdingOriginal) 1f else splitFraction
+      val effectiveSplit = if (isDraggingDivider) splitFraction else animatedHoldSplit
 
       // Enhanced Layer (Right side / full background)
       Image(
@@ -229,7 +247,7 @@ fun EnhancementResultScreen(
 
       // Draggable Divider Line & Handle
       if (!holdingOriginal) {
-        val lineX = widthPx * splitFraction
+        val lineX = widthPx * effectiveSplit
         Box(
           modifier = Modifier
             .fillMaxHeight()
@@ -243,11 +261,19 @@ fun EnhancementResultScreen(
             .align(Alignment.CenterStart)
             .offset { IntOffset((lineX - handleHalfPx).roundToInt(), 0) }
             .size(40.dp)
+            .graphicsLayer {
+              scaleX = handleScale
+              scaleY = handleScale
+            }
             .clip(CircleShape)
             .background(ObsidianSurface)
             .border(2.dp, ZeissGold, CircleShape)
             .pointerInput(widthPx) {
-              detectHorizontalDragGestures { change, dragAmount ->
+              detectHorizontalDragGestures(
+                onDragStart = { isDraggingDivider = true },
+                onDragEnd = { isDraggingDivider = false },
+                onDragCancel = { isDraggingDivider = false },
+              ) { change, dragAmount ->
                 change.consume()
                 splitFraction = (splitFraction + dragAmount / widthPx).coerceIn(0.04f, 0.96f)
               }

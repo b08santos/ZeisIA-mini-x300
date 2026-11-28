@@ -8,7 +8,9 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import com.example.domain.CaptureResult
 import com.example.domain.EnhancementPreset
+import com.example.domain.FreeCloudEngine
 import com.example.domain.LensProfile
+import com.example.domain.OfflineAiModel
 import com.example.domain.PipelineTelemetry
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -25,12 +27,13 @@ class ZoomEnhancementPipeline(
 ) {
 
   companion object {
+    private const val MAX_FINAL_LONG_EDGE = 3200
+
     /**
      * Local 4x Real-ESRGAN-x4plus runs when:
      * - the cropped sensor ROI is <= 520px, OR
-     * - digital crop >= 2.0x with <= 840px, OR
-     * - totalZoom >= 3.5x (phones without optical telephoto like Galaxy Z Flip6 report
-     *   digital crop inside CameraX hardwareZoom up to 10x, so digitalCropFactor stays 1.0).
+     * - digital crop >= 2.0x with <= 960px, OR
+     * - totalZoom >= 2.4x (runs across telephoto & hybrid zoom for maximum free sharpness).
      */
     fun shouldApplyLocalNeuralSr(
       fusedLong: Int,
@@ -38,8 +41,8 @@ class ZoomEnhancementPipeline(
       totalZoom: Float = 1f,
     ): Boolean {
       return fusedLong <= 520 ||
-        (digitalCropFactor >= 2.0f && fusedLong <= 840) ||
-        totalZoom >= 3.5f
+        (digitalCropFactor >= 2.0f && fusedLong <= 960) ||
+        totalZoom >= 2.4f
     }
 
     /**
@@ -50,12 +53,33 @@ class ZoomEnhancementPipeline(
       fusedLong: Int,
       digitalCropFactor: Float,
       totalZoom: Float = 1f,
+      preset: EnhancementPreset = EnhancementPreset.NATURAL,
     ): Float {
-      return if (totalZoom >= 6f || digitalCropFactor >= 4.5f || fusedLong <= 360) 0.94f else 0.88f
+      val base = if (totalZoom >= 6f || digitalCropFactor >= 4.5f || fusedLong <= 360) 0.94f else 0.88f
+      return when (preset) {
+        EnhancementPreset.NATURAL -> base
+        EnhancementPreset.ULTRA_SHARP -> max(base, if (totalZoom >= 8f) 0.98f else 0.96f)
+        EnhancementPreset.TEXT_DETAIL -> max(base, 0.98f)
+      }
+    }
+
+    fun effectiveNeuralBlendRatio(
+      preset: EnhancementPreset,
+      fusedLong: Int,
+      digitalCropFactor: Float,
+      totalZoom: Float = 1f,
+    ): Float {
+      return naturalTextureBlendRatio(
+        fusedLong = fusedLong,
+        digitalCropFactor = digitalCropFactor,
+        totalZoom = totalZoom,
+        preset = preset,
+      )
     }
   }
 
-  suspend fun warmUp(): String = superResolutionEngine.warmUp()
+  suspend fun warmUp(preferredModel: OfflineAiModel = OfflineAiModel.AUTO): String =
+    superResolutionEngine.warmUp(preferredModel)
 
   /**
    * Decodes only the centered ROI from a high-res JPEG using BitmapRegionDecoder
@@ -131,25 +155,35 @@ class ZoomEnhancementPipeline(
     preset: EnhancementPreset,
     useCloudAi: Boolean,
     lensProfile: LensProfile = LensProfile.TELEPHOTO,
+    offlineAiModel: OfflineAiModel = OfflineAiModel.AUTO,
+    freeCloudEngine: FreeCloudEngine = FreeCloudEngine.AUTO,
+    hfToken: String = "",
   ): CaptureResult = withContext(Dispatchers.Default) {
     val startNs = System.nanoTime()
     val refFrame = frames.first()
     val inputW = refFrame.width
     val inputH = refFrame.height
 
-    val fused = if (frames.size > 1) {
-      MultiFrameFusion.fuseFrames(frames)
-    } else {
-      refFrame
+    val fused = when {
+      frames.size > 1 && totalZoom >= 1.8f -> MultiFrameFusion.fuseSubpixelDrizzle(
+        frames = frames,
+        drizzleScale = 2,
+        maxOutputLongEdge = 1152,
+      )
+      frames.size > 1 -> MultiFrameFusion.fuseFrames(frames)
+      else -> refFrame
     }
 
     if (useCloudAi && totalZoom >= 1.5f) {
-      val cloudBitmap = CloudSuperEnhancer.enhancePhoto(
+      val cloudOut = CloudSuperEnhancer.enhancePhoto(
         source = fused,
         zoomRatio = totalZoom,
         preset = preset,
         lensProfile = lensProfile,
+        engineChoice = freeCloudEngine,
+        hfToken = hfToken,
       )
+      val cloudBitmap = cloudOut.bitmap
       val originalCompare = if (
         refFrame.width == cloudBitmap.width && refFrame.height == cloudBitmap.height
       ) {
@@ -171,7 +205,8 @@ class ZoomEnhancementPipeline(
           neuralSrApplied = true,
           cloudEnhanced = true,
           lensProfile = lensProfile,
-          acceleratorLabel = "Nuvem",
+          acceleratorLabel = "Nuvem Grátis",
+          engineDisplayName = cloudOut.engineName,
           inputWidth = inputW,
           inputHeight = inputH,
           outputWidth = cloudBitmap.width,
@@ -182,15 +217,16 @@ class ZoomEnhancementPipeline(
       )
     }
 
-    // 100% Free Pro Offline Path:
-    // - 1x..optical/mid-hybrid: full 2048px sensor pixels + multi-frame fusion + Richardson-Lucy deconvolution
-    // - Extreme digital zoom (or low-res crop): 16.7M Real-ESRGAN-x4plus + natural micro-texture fusion
+    // 100% Free Pro Max Offline Path:
+    // 1. 2x Sub-pixel Drizzle burst alignment (recovers micro-tremor detail before SR)
+    // 2. High-res tiled FP32 ONNX Transformer (UltraSharpV2 / Swin2SR) or LiteRT Real-ESRGAN+
+    // 3. Optional Pass-2 SR on extreme 24x..100x tiny ROIs + sky-safe multi-scale clarity
     val fusedLong = max(fused.width, fused.height)
     val shouldRunLocalSr = shouldApplyLocalNeuralSr(fusedLong, digitalCropFactor, totalZoom)
 
     var neuralSrApplied = false
     val baseSrBitmap = if (shouldRunLocalSr) {
-      val srTargetLong = if (totalZoom >= 8f) 480 else 576
+      val srTargetLong = if (totalZoom >= 15f) 768 else 896
       val srInput = if (fusedLong > srTargetLong) {
         val ratio = srTargetLong.toFloat() / fusedLong
         Bitmap.createScaledBitmap(
@@ -202,20 +238,52 @@ class ZoomEnhancementPipeline(
       } else {
         fused
       }
-      val (upscaled, usedModel) = superResolutionEngine.upscale4x(srInput)
-      neuralSrApplied = usedModel
+      val (pass1, usedModel1) = superResolutionEngine.upscale4x(srInput, offlineAiModel)
+      neuralSrApplied = usedModel1
       if (srInput !== fused && srInput !== refFrame) {
         srInput.recycle()
       }
-      if (usedModel) {
-        val srWeight = naturalTextureBlendRatio(fusedLong, digitalCropFactor, totalZoom)
-        val nativeUpscaled = Bitmap.createScaledBitmap(fused, upscaled.width, upscaled.height, true)
-        val blended = blendBitmaps(upscaled, nativeUpscaled, srWeight)
-        upscaled.recycle()
+
+      // Extreme-zoom Pass 2: if 24x..100x ROI remained under 1280px even after Pass 1, run a second tiled pass
+      val pass1Long = max(pass1.width, pass1.height)
+      val upscaled = if (usedModel1 && totalZoom >= 24f && pass1Long < 1280) {
+        val pass2InLong = 512.coerceAtMost(pass1Long)
+        val pass2In = if (pass1Long > pass2InLong) {
+          val r = pass2InLong.toFloat() / pass1Long
+          Bitmap.createScaledBitmap(
+            pass1,
+            (pass1.width * r).roundToInt().coerceAtLeast(64),
+            (pass1.height * r).roundToInt().coerceAtLeast(64),
+            true,
+          )
+        } else {
+          pass1
+        }
+        val (pass2Out, usedModel2) = superResolutionEngine.upscale4x(pass2In, offlineAiModel)
+        if (pass2In !== pass1) pass2In.recycle()
+        if (usedModel2) {
+          pass1.recycle()
+          pass2Out
+        } else {
+          pass2Out.recycle()
+          pass1
+        }
+      } else {
+        pass1
+      }
+
+      val cappedUpscaled = capMaxLongEdge(upscaled, MAX_FINAL_LONG_EDGE)
+      if (cappedUpscaled !== upscaled) upscaled.recycle()
+
+      if (usedModel1) {
+        val srWeight = naturalTextureBlendRatio(fusedLong, digitalCropFactor, totalZoom, preset)
+        val nativeUpscaled = Bitmap.createScaledBitmap(fused, cappedUpscaled.width, cappedUpscaled.height, true)
+        val blended = blendBitmaps(cappedUpscaled, nativeUpscaled, srWeight)
+        cappedUpscaled.recycle()
         nativeUpscaled.recycle()
         blended
       } else {
-        upscaled
+        cappedUpscaled
       }
     } else {
       fused
@@ -247,6 +315,7 @@ class ZoomEnhancementPipeline(
       cloudEnhanced = false,
       lensProfile = lensProfile,
       acceleratorLabel = if (neuralSrApplied) superResolutionEngine.activeAcceleratorLabel else "Óptico Pro",
+      engineDisplayName = if (neuralSrApplied) superResolutionEngine.activeEngineLabel else "Óptico Pro",
       inputWidth = inputW,
       inputHeight = inputH,
       outputWidth = enhanced.width,
@@ -261,6 +330,18 @@ class ZoomEnhancementPipeline(
       savedUri = null,
       telemetry = telemetry,
       preset = preset,
+    )
+  }
+
+  private fun capMaxLongEdge(bitmap: Bitmap, maxLong: Int): Bitmap {
+    val longEdge = max(bitmap.width, bitmap.height)
+    if (longEdge <= maxLong) return bitmap
+    val scale = maxLong.toFloat() / longEdge
+    return Bitmap.createScaledBitmap(
+      bitmap,
+      (bitmap.width * scale).roundToInt().coerceAtLeast(1),
+      (bitmap.height * scale).roundToInt().coerceAtLeast(1),
+      true,
     )
   }
 
@@ -291,15 +372,20 @@ class ZoomEnhancementPipeline(
     current: CaptureResult,
     newPreset: EnhancementPreset,
     useCloudAi: Boolean,
+    freeCloudEngine: FreeCloudEngine = FreeCloudEngine.AUTO,
+    hfToken: String = "",
   ): CaptureResult = withContext(Dispatchers.Default) {
     val startNs = System.nanoTime()
     if (useCloudAi && current.telemetry.totalZoom >= 1.5f) {
-      val cloudBitmap = CloudSuperEnhancer.enhancePhoto(
+      val cloudOut = CloudSuperEnhancer.enhancePhoto(
         source = current.baseSrBitmap,
         zoomRatio = current.telemetry.totalZoom,
         preset = newPreset,
         lensProfile = current.telemetry.lensProfile,
+        engineChoice = freeCloudEngine,
+        hfToken = hfToken,
       )
+      val cloudBitmap = cloudOut.bitmap
       val originalResized = if (
         current.originalCropBitmap.width == cloudBitmap.width &&
           current.originalCropBitmap.height == cloudBitmap.height
@@ -321,7 +407,8 @@ class ZoomEnhancementPipeline(
         telemetry = current.telemetry.copy(
           cloudEnhanced = true,
           neuralSrApplied = true,
-          acceleratorLabel = "Nuvem",
+          acceleratorLabel = "Nuvem Grátis",
+          engineDisplayName = cloudOut.engineName,
           outputWidth = cloudBitmap.width,
           outputHeight = cloudBitmap.height,
           processingTimeMs = elapsedMs,

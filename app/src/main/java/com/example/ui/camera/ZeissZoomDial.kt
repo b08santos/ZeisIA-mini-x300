@@ -218,7 +218,7 @@ fun ZeissRotaryZoomControl(
   // Gentle, buttery haptic feedback (~16 major steps with 52ms cooldown so fast glides stay silky)
   var lastTickBucket by remember { mutableFloatStateOf(-1f) }
   var lastHapticMs by remember { mutableLongStateOf(0L) }
-  val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.75f) }
+  val decaySpec = remember { exponentialDecay<Float>(frictionMultiplier = 1.45f) }
 
   fun emitHapticIfBucketCrossed(frac: Float) {
     val bucket = (frac * 16f).roundToInt().toFloat()
@@ -308,21 +308,24 @@ fun ZeissRotaryZoomControl(
 
     AnimatedVisibility(
       visible = isDialExpanded,
-      enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+      enter = fadeIn(tween(210, easing = FastOutSlowInEasing)) +
         slideInVertically(
           animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow,
+            stiffness = 380f,
           ),
         ) { it / 3 } +
         expandVertically(
-          animationSpec = tween(260, easing = FastOutSlowInEasing),
+          animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 380f,
+          ),
           expandFrom = Alignment.Bottom,
         ),
-      exit = fadeOut(tween(220, easing = FastOutSlowInEasing)) +
-        slideOutVertically(tween(240, easing = FastOutSlowInEasing)) { it / 3 } +
+      exit = fadeOut(tween(190, easing = FastOutSlowInEasing)) +
+        slideOutVertically(tween(210, easing = FastOutSlowInEasing)) { it / 3 } +
         shrinkVertically(
-          animationSpec = tween(240, easing = FastOutSlowInEasing),
+          animationSpec = tween(210, easing = FastOutSlowInEasing),
           shrinkTowards = Alignment.Bottom,
         ),
     ) {
@@ -523,18 +526,18 @@ fun ZeissRotaryZoomControl(
           val isPillPressed by pillInteraction.collectIsPressedAsState()
           val labelColor by animateColorAsState(
             targetValue = if (isSelected) accentColor else Color.White.copy(alpha = 0.88f),
-            animationSpec = tween(200, easing = FastOutSlowInEasing),
+            animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
             label = "zoom_label_color",
           )
           val labelScale by animateFloatAsState(
             targetValue = when {
-              isPillPressed -> 0.84f
+              isPillPressed -> 0.85f
               isSelected -> 1.09f
               else -> 1.0f
             },
             animationSpec = spring(
-              dampingRatio = 0.44f,
-              stiffness = Spring.StiffnessMediumLow,
+              dampingRatio = 0.56f,
+              stiffness = 560f,
             ),
             label = "zoom_label_scale",
           )
@@ -563,7 +566,10 @@ fun ZeissRotaryZoomControl(
                   try {
                     animFrac.animateTo(
                       targetValue = destFrac,
-                      animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+                      animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 260f,
+                      ),
                     ) {
                       val z = ZoomMath.sliderToZoom(value, currentMinZoom, currentMaxZoom)
                       onZoomChangedState(z)

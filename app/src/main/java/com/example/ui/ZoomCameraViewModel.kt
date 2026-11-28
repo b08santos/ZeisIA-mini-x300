@@ -7,6 +7,7 @@ import androidx.camera.core.CameraSelector
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.CapturedFrameBytes
+import com.example.ai.ModelDownloadState
 import com.example.ai.SuperResolutionEngine
 import com.example.ai.ZoomEnhancementPipeline
 import com.example.data.MediaGalleryRepository
@@ -17,7 +18,9 @@ import com.example.domain.CaptureMode
 import com.example.domain.CaptureResult
 import com.example.domain.EnhancementPreset
 import com.example.domain.FlashModeOption
+import com.example.domain.FreeCloudEngine
 import com.example.domain.LensProfile
+import com.example.domain.OfflineAiModel
 import com.example.domain.SavedPhotoItem
 import com.example.domain.ZoomMath
 import kotlinx.coroutines.CancellationException
@@ -62,6 +65,7 @@ data class CameraUiState(
   val captureResult: CaptureResult? = null,
   val savedPhotos: List<SavedPhotoItem> = emptyList(),
   val settings: UserSettings = UserSettings(),
+  val modelDownloadStates: Map<OfflineAiModel, ModelDownloadState> = emptyMap(),
   val showSettingsSheet: Boolean = false,
   val errorMessage: String? = null,
   val statusBanner: String? = null,
@@ -89,7 +93,7 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
       val accel = pipeline.warmUp()
       _uiState.update {
         it.copy(
-          aiAcceleratorLabel = accel,
+          aiAcceleratorLabel = "${srEngine.activeEngineLabel} ($accel)",
           aiReady = true,
         )
       }
@@ -97,6 +101,15 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
     viewModelScope.launch {
       prefsRepository.settingsFlow.collect { settings ->
         _uiState.update { it.copy(settings = settings) }
+        val accel = pipeline.warmUp(settings.offlineAiModel)
+        _uiState.update {
+          it.copy(aiAcceleratorLabel = "${srEngine.activeEngineLabel} ($accel)")
+        }
+      }
+    }
+    viewModelScope.launch {
+      srEngine.localModelManager.states.collect { states ->
+        _uiState.update { it.copy(modelDownloadStates = states) }
       }
     }
     refreshGallery()
@@ -170,9 +183,9 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
       _uiState.update {
         it.copy(
           statusBanner = if (nextEnabled) {
-            "IA Nuvem ativada (Gemini + crédito grátis)"
+            "IA Grátis na Nuvem ativada (Finegrain + AuraSR-v2)"
           } else {
-            "Motor Offline Pro ativado (100% grátis)"
+            "Motor Offline ${srEngine.activeEngineLabel} ativado (ilimitado)"
           },
         )
       }
@@ -295,6 +308,65 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
     viewModelScope.launch { prefsRepository.setPreferredPreset(preset) }
   }
 
+  fun setOfflineAiModel(model: OfflineAiModel) {
+    viewModelScope.launch {
+      prefsRepository.setOfflineAiModel(model)
+      val accel = pipeline.warmUp(model)
+      _uiState.update {
+        it.copy(aiAcceleratorLabel = "${srEngine.activeEngineLabel} ($accel)")
+      }
+    }
+  }
+
+  fun setFreeCloudEngine(engine: FreeCloudEngine) {
+    viewModelScope.launch { prefsRepository.setFreeCloudEngine(engine) }
+  }
+
+  fun setHfToken(token: String) {
+    viewModelScope.launch {
+      prefsRepository.setHfToken(token)
+      _uiState.update {
+        it.copy(statusBanner = if (token.isBlank()) "Token Hugging Face removido" else "Token Hugging Face salvo")
+      }
+    }
+  }
+
+  fun downloadOfflineModel(model: OfflineAiModel) {
+    viewModelScope.launch {
+      val result = srEngine.localModelManager.downloadModel(model)
+      result.onSuccess {
+        prefsRepository.setOfflineAiModel(model)
+        val accel = pipeline.warmUp(model)
+        _uiState.update {
+          it.copy(
+            aiAcceleratorLabel = "${srEngine.activeEngineLabel} ($accel)",
+            statusBanner = "${model.shortBadge} instalado e ativo offline!",
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(errorMessage = err.localizedMessage ?: "Falha ao baixar ${model.shortBadge}.")
+        }
+      }
+    }
+  }
+
+  fun deleteOfflineModel(model: OfflineAiModel) {
+    viewModelScope.launch {
+      srEngine.localModelManager.deleteModel(model)
+      if (_uiState.value.settings.offlineAiModel == model) {
+        prefsRepository.setOfflineAiModel(OfflineAiModel.AUTO)
+      }
+      val accel = pipeline.warmUp(OfflineAiModel.AUTO)
+      _uiState.update {
+        it.copy(
+          aiAcceleratorLabel = "${srEngine.activeEngineLabel} ($accel)",
+          statusBanner = "${model.shortBadge} removido do aparelho",
+        )
+      }
+    }
+  }
+
   fun setShowSettingsSheet(show: Boolean) {
     _uiState.update { it.copy(showSettingsSheet = show) }
   }
@@ -343,6 +415,9 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
           preset = snapshot.settings.preferredPreset,
           useCloudAi = snapshot.settings.cloudAiEnabled,
           lensProfile = snapshot.lensProfile,
+          offlineAiModel = snapshot.settings.offlineAiModel,
+          freeCloudEngine = snapshot.settings.freeCloudEngine,
+          hfToken = snapshot.settings.hfToken,
         )
 
         // Recycle intermediate burst crops not retained by CaptureResult
@@ -380,7 +455,7 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
           it.copy(
             processingPhase = ProcessingPhase.IDLE,
-            errorMessage = "Tempo esgotado na IA na nuvem (60s). Tente novamente ou ative o modo Offline em Configurações.",
+            errorMessage = "Tempo esgotado na IA gratuita. Toque em IA+ para alternar para o modo Offline Pro.",
           )
         }
       } catch (e: Throwable) {
@@ -397,14 +472,21 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
   fun switchResultPreset(preset: EnhancementPreset) {
     val current = _uiState.value.captureResult ?: return
     if (current.preset == preset) return
-    val useCloudAi = _uiState.value.settings.cloudAiEnabled
+    val settings = _uiState.value.settings
+    val useCloudAi = settings.cloudAiEnabled
     viewModelScope.launch {
       if (useCloudAi && current.telemetry.totalZoom >= 1.5f) {
         _uiState.update { it.copy(processingPhase = ProcessingPhase.ENHANCING_AI) }
       }
       try {
         prefsRepository.setPreferredPreset(preset)
-        val updated = pipeline.reEnhanceWithPreset(current, preset, useCloudAi = useCloudAi)
+        val updated = pipeline.reEnhanceWithPreset(
+          current = current,
+          newPreset = preset,
+          useCloudAi = useCloudAi,
+          freeCloudEngine = settings.freeCloudEngine,
+          hfToken = settings.hfToken,
+        )
         _uiState.update {
           it.copy(
             processingPhase = ProcessingPhase.IDLE,
@@ -418,7 +500,7 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
           it.copy(
             processingPhase = ProcessingPhase.IDLE,
-            errorMessage = "Tempo esgotado ao aplicar estilo na nuvem (60s).",
+            errorMessage = "Tempo esgotado ao aplicar estilo na nuvem gratuita.",
           )
         }
       } catch (e: Throwable) {

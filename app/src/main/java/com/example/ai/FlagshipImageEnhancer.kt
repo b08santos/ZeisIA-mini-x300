@@ -12,13 +12,14 @@ import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
- * Flagship-grade computational ISP refinement stage tuned for photorealistic clarity,
- * natural exposure, and crisp edge recovery without cartoon artifacts or sky halos:
- * 1. LUT-accelerated edge-preserving luma denoise
- * 2. Ringing-free Richardson-Lucy optical deconvolution (reverses lens/crop diffraction blur)
- * 3. Halo-free Difference-of-Gaussians (DoG) midtone micro-contrast
- * 4. Contrast Adaptive Sharpening (CAS) with strict local overshoot clamping
- * 5. Filmic black-point & highlight-safe S-curve LUT + balanced color vibrance
+ * Flagship-grade multi-scale computational ISP refinement stage tuned for maximum crispness
+ * on architecture, foliage, signs, and macro subjects while protecting flat skies:
+ * 1. Edge-activity mask separating flat skies/clouds from high-structure regions
+ * 2. LUT-accelerated edge-preserving luma denoise + gentle chroma smoothing
+ * 3. Ringing-free Richardson-Lucy optical deconvolution (reverses lens/crop PSF blur)
+ * 4. Multi-scale DoG + directional micro-contrast & haze-cutting local contrast (grid CLAHE)
+ * 5. Contrast Adaptive Sharpening (CAS) gated by sky-safe structure mask
+ * 6. Filmic black-point & highlight-safe S-curve LUT + balanced color vibrance
  */
 object FlagshipImageEnhancer {
 
@@ -51,98 +52,128 @@ object FlagshipImageEnhancer {
       crPlane[i] = 0.5f * r - 0.418688f * g - 0.081312f * b
     }
 
-    val zoomFactor = ((zoomRatio - 1f) / 25f).coerceIn(0f, 1f)
+    val zoomFactor = ((zoomRatio - 1f) / 20f).coerceIn(0f, 1f)
 
-    // 1. Light edge-preserving denoise on raw sensor shots; preserve full detail after Real-ESRGAN-x4plus
+    // Compute flat-region / sky-protection mask so buildings/foliage/text pop hard while skies stay 100% clean
+    val structureMask = buildStructureActivityMask(yPlane, width, height)
+
+    // 1. Edge-preserving denoise on raw shots; preserve full Real-ESRGAN+ neural lines when SR ran
     val cleanY = if (neuralSrApplied) {
       yPlane
     } else {
       val denoiseStrength = when (preset) {
-        EnhancementPreset.NATURAL -> 0.26f + 0.16f * zoomFactor
-        EnhancementPreset.ULTRA_SHARP -> 0.32f + 0.18f * zoomFactor
-        EnhancementPreset.TEXT_DETAIL -> 0.36f + 0.20f * zoomFactor
+        EnhancementPreset.NATURAL -> 0.24f + 0.15f * zoomFactor
+        EnhancementPreset.ULTRA_SHARP -> 0.30f + 0.18f * zoomFactor
+        EnhancementPreset.TEXT_DETAIL -> 0.34f + 0.20f * zoomFactor
       }
-      bilateralLuma3x3Fast(yPlane, width, height, sigmaRange = 9f + 7f * denoiseStrength)
+      bilateralLuma3x3Fast(yPlane, width, height, sigmaRange = 8.5f + 6.5f * denoiseStrength)
     }
 
-    // Gentle chroma smoothing suppresses color noise blotches without smearing luma lines
     val cleanCb = boxBlur3x3(cbPlane, width, height)
     val cleanCr = boxBlur3x3(crPlane, width, height)
 
-    // 2. Richardson-Lucy Optical Deconvolution: recovers real lens & telephoto micro-detail
-    val deconvolvedY = if (neuralSrApplied) {
-      val srRlBlend = when (preset) {
-        EnhancementPreset.NATURAL -> 0.42f
-        EnhancementPreset.ULTRA_SHARP -> 0.56f
-        EnhancementPreset.TEXT_DETAIL -> 0.68f
-      }
-      deconvolveLumaRL(
-        src = cleanY,
-        width = width,
-        height = height,
-        iterations = 1,
-        blendStrength = srRlBlend,
-      )
-    } else {
-      val rlIterations = when (preset) {
-        EnhancementPreset.NATURAL -> 2
-        EnhancementPreset.ULTRA_SHARP -> 3
+    // 2. Telephoto haze-cutting local contrast (8x8 tile-interpolated CLAHE-style depth)
+    val localContrastAmount = when (preset) {
+      EnhancementPreset.NATURAL -> 0.16f + 0.08f * zoomFactor
+      EnhancementPreset.ULTRA_SHARP -> 0.30f + 0.14f * zoomFactor
+      EnhancementPreset.TEXT_DETAIL -> 0.36f + 0.14f * zoomFactor
+    }
+    val hazeClearedY = applyLocalTileContrast(
+      src = cleanY,
+      structureMask = structureMask,
+      width = width,
+      height = height,
+      strength = localContrastAmount,
+    )
+
+    // 3. Multi-iteration Richardson-Lucy Optical Deconvolution (masked by sky protection)
+    val rlIterations = if (neuralSrApplied) {
+      when (preset) {
+        EnhancementPreset.NATURAL -> 1
+        EnhancementPreset.ULTRA_SHARP -> 2
         EnhancementPreset.TEXT_DETAIL -> 3
       }
-      val rlBlend = when (preset) {
-        EnhancementPreset.NATURAL -> 0.58f + 0.16f * zoomFactor
-        EnhancementPreset.ULTRA_SHARP -> 0.78f + 0.15f * zoomFactor
-        EnhancementPreset.TEXT_DETAIL -> 0.90f
+    } else {
+      when (preset) {
+        EnhancementPreset.NATURAL -> 2
+        EnhancementPreset.ULTRA_SHARP -> 3
+        EnhancementPreset.TEXT_DETAIL -> 4
       }
-      deconvolveLumaRL(
-        src = cleanY,
-        width = width,
-        height = height,
-        iterations = rlIterations,
-        blendStrength = rlBlend.coerceIn(0f, 0.95f),
-      )
     }
+    val rlBlend = if (neuralSrApplied) {
+      when (preset) {
+        EnhancementPreset.NATURAL -> 0.44f
+        EnhancementPreset.ULTRA_SHARP -> 0.72f
+        EnhancementPreset.TEXT_DETAIL -> 0.86f
+      }
+    } else {
+      when (preset) {
+        EnhancementPreset.NATURAL -> 0.60f + 0.14f * zoomFactor
+        EnhancementPreset.ULTRA_SHARP -> 0.82f + 0.13f * zoomFactor
+        EnhancementPreset.TEXT_DETAIL -> 0.94f
+      }
+    }.coerceIn(0f, 0.96f)
 
-    // 3. Halo-free micro-contrast for architectural, brick, foliage & macro micro-texture depth
-    val macroBoost = if (lensProfile == LensProfile.MACRO_TELE) 0.12f else 0f
+    val deconvolvedY = deconvolveLumaRL(
+      src = hazeClearedY,
+      width = width,
+      height = height,
+      iterations = rlIterations,
+      blendStrength = rlBlend,
+    )
+
+    // 4. Multi-scale DoG micro-contrast (fine 3x3 + medium 5x5 structural clarity)
+    val macroBoost = if (lensProfile == LensProfile.MACRO_TELE) 0.14f else 0f
     val microContrastStrength = (when (preset) {
-      EnhancementPreset.NATURAL -> 0.22f
-      EnhancementPreset.ULTRA_SHARP -> 0.34f + 0.08f * zoomFactor
-      EnhancementPreset.TEXT_DETAIL -> 0.46f
-    } + macroBoost).coerceAtMost(0.60f)
-    val texturedY = microContrastDetail(deconvolvedY, width, height, strength = microContrastStrength)
+      EnhancementPreset.NATURAL -> 0.24f
+      EnhancementPreset.ULTRA_SHARP -> 0.46f + 0.10f * zoomFactor
+      EnhancementPreset.TEXT_DETAIL -> 0.58f
+    } + macroBoost).coerceAtMost(0.72f)
+    val texturedY = microContrastDetail(
+      src = deconvolvedY,
+      structureMask = structureMask,
+      width = width,
+      height = height,
+      strength = microContrastStrength,
+    )
 
-    // 4. Contrast Adaptive Sharpening (CAS) with strict local overshoot clamping
+    // 5. Contrast Adaptive Sharpening (CAS) with strict overshoot clamping + sky gate
     val casMacroBoost = if (lensProfile == LensProfile.MACRO_TELE) 0.08f else 0f
     val casStrength = (when (preset) {
-      EnhancementPreset.NATURAL -> if (neuralSrApplied) 0.38f else 0.44f
-      EnhancementPreset.ULTRA_SHARP -> if (neuralSrApplied) 0.60f else 0.70f
-      EnhancementPreset.TEXT_DETAIL -> if (neuralSrApplied) 0.80f else 0.88f
-    } + casMacroBoost).coerceAtMost(0.95f)
-    val sharpY = contrastAdaptiveSharpen(texturedY, width, height, strength = casStrength)
+      EnhancementPreset.NATURAL -> if (neuralSrApplied) 0.42f else 0.48f
+      EnhancementPreset.ULTRA_SHARP -> if (neuralSrApplied) 0.74f else 0.82f
+      EnhancementPreset.TEXT_DETAIL -> if (neuralSrApplied) 0.90f else 0.95f
+    } + casMacroBoost).coerceAtMost(0.98f)
+    val sharpY = contrastAdaptiveSharpen(
+      src = texturedY,
+      structureMask = structureMask,
+      width = width,
+      height = height,
+      strength = casStrength,
+    )
 
-    // 5. Filmic black-point & highlight-safe S-curve LUT + balanced vibrance
+    // 6. Filmic black-point & highlight-safe S-curve LUT + balanced vibrance
     val contrastPower = when (preset) {
       EnhancementPreset.NATURAL -> 1.07f
-      EnhancementPreset.ULTRA_SHARP -> 1.14f
-      EnhancementPreset.TEXT_DETAIL -> 1.22f
+      EnhancementPreset.ULTRA_SHARP -> 1.16f
+      EnhancementPreset.TEXT_DETAIL -> 1.24f
     }
     val shadowDepth = when (preset) {
       EnhancementPreset.NATURAL -> 0.02f
-      EnhancementPreset.ULTRA_SHARP -> 0.04f
-      EnhancementPreset.TEXT_DETAIL -> 0.055f
+      EnhancementPreset.ULTRA_SHARP -> 0.045f
+      EnhancementPreset.TEXT_DETAIL -> 0.06f
     }
     val highlightCompress = when (preset) {
       EnhancementPreset.NATURAL -> 0.02f
-      EnhancementPreset.ULTRA_SHARP -> 0.035f
-      EnhancementPreset.TEXT_DETAIL -> 0.03f
+      EnhancementPreset.ULTRA_SHARP -> 0.038f
+      EnhancementPreset.TEXT_DETAIL -> 0.032f
     }
     val toneLut = buildFilmicToneLut(contrastPower, shadowDepth, highlightCompress)
 
     val vibranceBoost = when (preset) {
       EnhancementPreset.NATURAL -> 1.05f
-      EnhancementPreset.ULTRA_SHARP -> 1.12f
-      EnhancementPreset.TEXT_DETAIL -> 1.03f
+      EnhancementPreset.ULTRA_SHARP -> 1.14f
+      EnhancementPreset.TEXT_DETAIL -> 1.04f
     }
 
     val outPixels = IntArray(count)
@@ -150,9 +181,8 @@ object FlagshipImageEnhancer {
       val lumaInt = sharpY[i].toInt().coerceIn(0, 255)
       val frac = (sharpY[i] - lumaInt).coerceIn(0f, 1f)
       val nextIdx = min(255, lumaInt + 1)
-      val curvedY = (toneLut[lumaInt] * (1f - frac) + toneLut[nextIdx] * frac)
+      val curvedY = toneLut[lumaInt] * (1f - frac) + toneLut[nextIdx] * frac
 
-      // Keep chroma noise damped in deep shadows/extreme highlights
       val normY = curvedY / 255f
       val chromaDamp = 0.86f + 0.14f * (1f - abs(normY - 0.5f) * 2f)
       val cb = cleanCb[i] * vibranceBoost * chromaDamp
@@ -165,6 +195,112 @@ object FlagshipImageEnhancer {
     }
 
     return Bitmap.createBitmap(outPixels, width, height, Bitmap.Config.ARGB_8888)
+  }
+
+  /**
+   * Computes a smooth [0.05..1.0] structure activity mask so flat overcast skies & smooth walls
+   * stay completely free of grain/halos while roofs, windows, signs, and foliage receive full punch.
+   */
+  private fun buildStructureActivityMask(
+    yPlane: FloatArray,
+    width: Int,
+    height: Int,
+  ): FloatArray {
+    val rawGrad = FloatArray(yPlane.size)
+    for (y in 1 until height - 1) {
+      val rPrev = (y - 1) * width
+      val rCurr = y * width
+      val rNext = (y + 1) * width
+      for (x in 1 until width - 1) {
+        val gx = abs(yPlane[rCurr + x + 1] - yPlane[rCurr + x - 1])
+        val gy = abs(yPlane[rNext + x] - yPlane[rPrev + x])
+        val g = max(gx, gy)
+        // Maps [3..20] luma gradient smoothly into [0.06..1.0]
+        rawGrad[rCurr + x] = ((g - 3f) / 16f).coerceIn(0.06f, 1.0f)
+      }
+    }
+    return boxBlur3x3(rawGrad, width, height)
+  }
+
+  /**
+   * Fast 8x8 tile-interpolated local contrast enhancement: cuts telephoto atmospheric haze on
+   * distant cityscapes while strictly honoring the flat-sky protection mask.
+   */
+  private fun applyLocalTileContrast(
+    src: FloatArray,
+    structureMask: FloatArray,
+    width: Int,
+    height: Int,
+    strength: Float,
+  ): FloatArray {
+    if (width < 32 || height < 32 || strength <= 0.01f) return src
+    val grid = 8
+    val tileMeans = FloatArray(grid * grid)
+    val tileStd = FloatArray(grid * grid)
+
+    for (gy in 0 until grid) {
+      val y0 = (gy * height) / grid
+      val y1 = ((gy + 1) * height) / grid
+      for (gx in 0 until grid) {
+        val x0 = (gx * width) / grid
+        val x1 = ((gx + 1) * width) / grid
+        var sum = 0.0
+        var sumSq = 0.0
+        var n = 0
+        for (y in y0 until y1 step 2) {
+          val row = y * width
+          for (x in x0 until x1 step 2) {
+            val v = src[row + x].toDouble()
+            sum += v
+            sumSq += v * v
+            n++
+          }
+        }
+        val mean = if (n > 0) (sum / n).toFloat() else 128f
+        val variance = if (n > 0) (sumSq / n - mean * mean).toFloat().coerceAtLeast(1f) else 100f
+        tileMeans[gy * grid + gx] = mean
+        tileStd[gy * grid + gx] = sqrt(variance).coerceIn(10f, 65f)
+      }
+    }
+
+    val dst = src.copyOf()
+    val cellW = width.toFloat() / grid
+    val cellH = height.toFloat() / grid
+
+    for (y in 0 until height) {
+      val fy = (y / cellH - 0.5f).coerceIn(0f, (grid - 1).toFloat())
+      val gy0 = fy.toInt().coerceIn(0, grid - 1)
+      val gy1 = min(grid - 1, gy0 + 1)
+      val ty = fy - gy0
+      val row = y * width
+      for (x in 0 until width) {
+        val fx = (x / cellW - 0.5f).coerceIn(0f, (grid - 1).toFloat())
+        val gx0 = fx.toInt().coerceIn(0, grid - 1)
+        val gx1 = min(grid - 1, gx0 + 1)
+        val tx = fx - gx0
+
+        val w00 = (1f - tx) * (1f - ty)
+        val w10 = tx * (1f - ty)
+        val w01 = (1f - tx) * ty
+        val w11 = tx * ty
+
+        val i00 = gy0 * grid + gx0
+        val i10 = gy0 * grid + gx1
+        val i01 = gy1 * grid + gx0
+        val i11 = gy1 * grid + gx1
+
+        val localMean = tileMeans[i00] * w00 + tileMeans[i10] * w10 + tileMeans[i01] * w01 + tileMeans[i11] * w11
+        val localStd = tileStd[i00] * w00 + tileStd[i10] * w10 + tileStd[i01] * w01 + tileStd[i11] * w11
+
+        val idx = row + x
+        val orig = src[idx]
+        // Lift contrast gently more when local region is hazy/low-contrast (small std)
+        val hazeGain = (34f / localStd).coerceIn(0.85f, 1.55f)
+        val delta = ((orig - localMean) * strength * 0.34f * hazeGain * structureMask[idx]).coerceIn(-22f, 22f)
+        dst[idx] = (orig + delta).coerceIn(0f, 255f)
+      }
+    }
+    return dst
   }
 
   /**
@@ -191,7 +327,7 @@ object FlagshipImageEnhancer {
       for (i in 0 until count) {
         val obs = src[i].coerceAtLeast(1f)
         val estBlur = reblurred[i].coerceAtLeast(1f)
-        ratio[i] = (obs / estBlur).coerceIn(0.65f, 1.50f)
+        ratio[i] = (obs / estBlur).coerceIn(0.60f, 1.58f)
       }
       convolveGaussian3x3(ratio, correction, scratch, width, height)
       for (i in 0 until count) {
@@ -199,7 +335,6 @@ object FlagshipImageEnhancer {
       }
     }
 
-    // Anti-ringing overshoot clamp + flat-area sky protection
     val out = src.copyOf()
     for (y in 1 until height - 1) {
       val rPrev = (y - 1) * width
@@ -216,10 +351,9 @@ object FlagshipImageEnhancer {
         val localMax = max(orig, max(max(n0, n1), max(n2, n3)))
         val localRange = localMax - localMin
 
-        // Skip flat sky/wall regions to avoid noise amplification
         if (localRange < 3.5f) continue
 
-        val margin = (localRange * 0.22f).coerceIn(1.5f, 10f)
+        val margin = (localRange * 0.24f).coerceIn(1.5f, 12f)
         val clampedEst = estimate[idx].coerceIn(
           (localMin - margin).coerceAtLeast(0f),
           (localMax + margin).coerceAtMost(255f),
@@ -237,7 +371,6 @@ object FlagshipImageEnhancer {
     width: Int,
     height: Int,
   ) {
-    // Horizontal [0.25, 0.5, 0.25]
     for (y in 0 until height) {
       val row = y * width
       scratch[row] = src[row]
@@ -246,7 +379,6 @@ object FlagshipImageEnhancer {
       }
       scratch[row + width - 1] = src[row + width - 1]
     }
-    // Vertical [0.25, 0.5, 0.25]
     for (x in 0 until width) {
       dst[x] = scratch[x]
       dst[(height - 1) * width + x] = scratch[(height - 1) * width + x]
@@ -261,12 +393,6 @@ object FlagshipImageEnhancer {
     }
   }
 
-  /**
-   * Builds a 256-entry tonal LUT:
-   * - Anchors and gently deepens shadows (prevents milky gray haze)
-   * - Applies balanced midtone S-curve contrast
-   * - Softly protects highlights so overcast skies & white buildings never wash out
-   */
   internal fun buildFilmicToneLut(
     contrastPower: Float,
     shadowDepth: Float,
@@ -365,12 +491,9 @@ object FlagshipImageEnhancer {
     return dst
   }
 
-  /**
-   * Separable 5x5 Gaussian micro-contrast boost (Difference of Gaussians):
-   * Enhances texture & architectural depth without lifting sky brightness or creating halos.
-   */
   private fun microContrastDetail(
     src: FloatArray,
+    structureMask: FloatArray,
     width: Int,
     height: Int,
     strength: Float,
@@ -402,6 +525,7 @@ object FlagshipImageEnhancer {
       val rP1 = (y + 1) * width
       val rP2 = (y + 2) * width
       for (x in 2 until width - 2) {
+        val idx = r0 + x
         val blurred = (
           temp[rM2 + x] +
             4f * temp[rM1 + x] +
@@ -409,30 +533,28 @@ object FlagshipImageEnhancer {
             4f * temp[rP1 + x] +
             temp[rP2 + x]
           ) * 0.0625f
-        val orig = src[r0 + x]
+        val orig = src[idx]
         val detail = orig - blurred
-        if (abs(detail) < 2.2f) continue
+        if (abs(detail) < 1.8f) continue
         val normY = orig / 255f
-        val positiveWeight = if (detail > 0f) (1f - normY * 0.45f) else 1.05f
-        val delta = (detail * strength * positiveWeight).coerceIn(-18f, 12f)
-        dst[r0 + x] = (orig + delta).coerceIn(0f, 255f)
+        val positiveWeight = if (detail > 0f) (1f - normY * 0.42f) else 1.08f
+        val gate = (0.25f + 0.75f * structureMask[idx])
+        val delta = (detail * strength * positiveWeight * gate).coerceIn(-22f, 16f)
+        dst[idx] = (orig + delta).coerceIn(0f, 255f)
       }
     }
     return dst
   }
 
-  /**
-   * Contrast Adaptive Sharpening (CAS) with strict local overshoot clamping
-   * so building rooflines and text stay razor-sharp without bright halo outlines.
-   */
   private fun contrastAdaptiveSharpen(
     src: FloatArray,
+    structureMask: FloatArray,
     width: Int,
     height: Int,
     strength: Float,
   ): FloatArray {
     val dst = src.copyOf()
-    val maxPeak = -0.125f - 0.085f * strength.coerceIn(0f, 1f)
+    val maxPeak = -0.135f - 0.090f * strength.coerceIn(0f, 1f)
 
     for (y in 1 until height - 1) {
       val rPrev = (y - 1) * width
@@ -440,7 +562,8 @@ object FlagshipImageEnhancer {
       val rNext = (y + 1) * width
 
       for (x in 1 until width - 1) {
-        val e = src[rCurr + x] / 255f
+        val idx = rCurr + x
+        val e = src[idx] / 255f
         val b = src[rPrev + x] / 255f
         val d = src[rCurr + x - 1] / 255f
         val f = src[rCurr + x + 1] / 255f
@@ -450,8 +573,8 @@ object FlagshipImageEnhancer {
         val maxL = max(e, max(max(b, d), max(f, h)))
         val localRange = maxL - minL
 
-        if (localRange < 0.022f) {
-          dst[rCurr + x] = src[rCurr + x]
+        if (localRange < 0.020f) {
+          dst[idx] = src[idx]
           continue
         }
 
@@ -459,12 +582,13 @@ object FlagshipImageEnhancer {
         val softMax = (1f - maxL).coerceAtLeast(0.0001f)
         val amp = min(softMin, softMax) / maxL.coerceAtLeast(0.001f)
         val sqrtAmp = sqrt(amp.coerceIn(0f, 1f))
-        val w = sqrtAmp * maxPeak
+        val gate = (0.30f + 0.70f * structureMask[idx])
+        val w = sqrtAmp * maxPeak * gate
 
         val sharpened = ((b + d + f + h) * w + e) / (1f + 4f * w)
-        val safeLow = (minL - 0.025f * strength).coerceIn(0f, 1f)
-        val safeHigh = (maxL + 0.015f * strength).coerceIn(0f, 1f)
-        dst[rCurr + x] = sharpened.coerceIn(safeLow, safeHigh) * 255f
+        val safeLow = (minL - 0.028f * strength * gate).coerceIn(0f, 1f)
+        val safeHigh = (maxL + 0.018f * strength * gate).coerceIn(0f, 1f)
+        dst[idx] = sharpened.coerceIn(safeLow, safeHigh) * 255f
       }
     }
     return dst

@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
+import com.example.domain.OfflineAiModel
 import com.google.ai.edge.litert.Accelerator
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
@@ -62,6 +63,9 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
   }
 
   private val appContext = context.applicationContext
+  val localModelManager = LocalModelManager(appContext)
+  private val onnxEngine = OnnxSuperResolutionEngine()
+
   private val singleThreadExecutor = Executors.newSingleThreadExecutor { runnable ->
     Thread(runnable, "ZoomIA-LiteRT").apply { priority = Thread.NORM_PRIORITY + 1 }
   }
@@ -73,6 +77,10 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
   var activeAcceleratorLabel: String = "CPU"
     private set
 
+  @Volatile
+  var activeEngineLabel: String = "Real-ESRGAN+"
+    private set
+
   private var initialized = false
 
   /**
@@ -81,32 +89,59 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
    * (native ARMv9 SDOT/I8MM kernels) rather than GPU (which corrupts 3-channel quantized
    * tensors into vertical green stripes on Adreno OpenCL/GLES drivers).
    */
-  suspend fun warmUp(): String = withContext(liteRtDispatcher) {
-    if (initialized && runner != null) return@withContext activeAcceleratorLabel
-    val stagedModel = stageModelAsset(appContext)
-
-    try {
-      runner = EsrganPlusRunner(appContext, stagedModel, Accelerator.CPU)
-      activeAcceleratorLabel = "XNNPACK"
-    } catch (_: Throwable) {
-      runner = null
-      activeAcceleratorLabel = "ISP"
+  suspend fun warmUp(preferredModel: OfflineAiModel = OfflineAiModel.AUTO): String = withContext(liteRtDispatcher) {
+    if (!initialized || runner == null) {
+      val stagedModel = stageModelAsset(appContext)
+      try {
+        runner = EsrganPlusRunner(appContext, stagedModel, Accelerator.CPU)
+        activeAcceleratorLabel = "XNNPACK"
+      } catch (_: Throwable) {
+        runner = null
+        activeAcceleratorLabel = "ISP"
+      }
+      initialized = true
     }
-    initialized = true
+    val onnxPair = localModelManager.resolveActiveOnnxModel(preferredModel)
+    if (onnxPair != null) {
+      activeEngineLabel = onnxPair.first.shortBadge
+      activeAcceleratorLabel = "ONNX FP32"
+    } else {
+      activeEngineLabel = "Real-ESRGAN+"
+      if (runner != null) activeAcceleratorLabel = "XNNPACK"
+    }
     activeAcceleratorLabel
   }
 
   /**
-   * Runs overlapping 128x128 -> 512x512 tiled 4x neural super-resolution using UINT8 tensors
-   * with smooth feathering across overlapping tile seams. Falls back cleanly to high-quality
-   * bicubic scaling if LiteRT cannot run on the device.
+   * Runs overlapping 128x128 -> 512x512 tiled 4x neural super-resolution.
+   * Automatically uses downloaded FP32 ONNX Transformer weights (`4x-UltraSharpV2` DAT2 or
+   * `Swin2SR RealWorld`) when available, falling back cleanly to bundled LiteRT Real-ESRGAN+.
    */
-  suspend fun upscale4x(source: Bitmap): Pair<Bitmap, Boolean> = withContext(liteRtDispatcher) {
+  suspend fun upscale4x(
+    source: Bitmap,
+    preferredModel: OfflineAiModel = OfflineAiModel.AUTO,
+  ): Pair<Bitmap, Boolean> = withContext(liteRtDispatcher) {
     if (!initialized) {
-      warmUp()
+      warmUp(preferredModel)
     }
+
+    val onnxCandidate = localModelManager.resolveActiveOnnxModel(preferredModel)
+    if (onnxCandidate != null) {
+      val (onnxModel, onnxFile) = onnxCandidate
+      val onnxResult = runCatching {
+        onnxEngine.upscale(source, onnxFile)
+      }.getOrNull()
+      if (onnxResult != null) {
+        activeEngineLabel = onnxModel.shortBadge
+        activeAcceleratorLabel = "ONNX FP32"
+        return@withContext onnxResult to true
+      }
+    }
+
+    activeEngineLabel = "Real-ESRGAN+"
     val activeRunner = runner
     if (activeRunner == null) {
+      activeAcceleratorLabel = "ISP"
       val fallback = Bitmap.createScaledBitmap(
         source,
         source.width * SCALE,
@@ -115,6 +150,37 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
       )
       return@withContext fallback to false
     }
+    activeAcceleratorLabel = "XNNPACK"
+
+    return@withContext try {
+      runTiledInference(source, activeRunner)
+    } catch (_: OutOfMemoryError) {
+      System.gc()
+      val longEdge = max(source.width, source.height)
+      if (longEdge > 576) {
+        val ratio = 576f / longEdge.toFloat()
+        val smaller = Bitmap.createScaledBitmap(
+          source,
+          (source.width * ratio).toInt().coerceAtLeast(64),
+          (source.height * ratio).toInt().coerceAtLeast(64),
+          true,
+        )
+        try {
+          runTiledInference(smaller, activeRunner)
+        } finally {
+          if (smaller !== source) smaller.recycle()
+        }
+      } else {
+        val fallback = Bitmap.createScaledBitmap(source, source.width * SCALE, source.height * SCALE, true)
+        fallback to false
+      }
+    }
+  }
+
+  private fun runTiledInference(
+    source: Bitmap,
+    activeRunner: EsrganPlusRunner,
+  ): Pair<Bitmap, Boolean> {
 
     val srcArgb = source.copy(Bitmap.Config.ARGB_8888, false)
     val inW = srcArgb.width
@@ -204,10 +270,10 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
       }
 
       val result = Bitmap.createBitmap(outPixels, outW, outH, Bitmap.Config.ARGB_8888)
-      return@withContext result to true
+      return result to true
     } catch (_: LiteRtException) {
       val fallback = Bitmap.createScaledBitmap(source, outW, outH, true)
-      return@withContext fallback to false
+      return fallback to false
     }
   }
 
@@ -249,6 +315,7 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
     singleThreadExecutor.execute {
       runner?.close()
       runner = null
+      onnxEngine.close()
     }
     singleThreadExecutor.shutdown()
   }
@@ -276,7 +343,7 @@ class SuperResolutionEngine(context: Context) : AutoCloseable {
             }
           }
           cpuOptions = CompiledModel.CpuOptions(
-            numThreads = 4,
+            numThreads = Runtime.getRuntime().availableProcessors().coerceIn(4, 6),
             xnnPackFlags = null,
             xnnPackWeightCachePath = cache.path,
           )

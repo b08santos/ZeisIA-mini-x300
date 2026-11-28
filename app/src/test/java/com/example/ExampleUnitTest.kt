@@ -2,17 +2,21 @@ package com.example
 
 import com.example.ai.CloudSuperEnhancer
 import com.example.ai.FlagshipImageEnhancer
+import com.example.ai.GradioApiParser
 import com.example.ai.ZoomEnhancementPipeline
 import com.example.data.UserSettings
 import com.example.domain.CaptureMode
 import com.example.domain.EnhancementPreset
+import com.example.domain.FreeCloudEngine
 import com.example.domain.LensProfile
+import com.example.domain.OfflineAiModel
 import com.example.domain.PipelineTelemetry
 import com.example.domain.ZoomMath
 import com.example.domain.ZoomMode
 import com.example.ui.CameraUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,11 +68,14 @@ class ExampleUnitTest {
   fun local_real_esrgan_triggers_on_zoom_or_small_digital_crops() {
     assertFalse(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 1.0f))
     assertFalse(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 2.0f))
+    assertTrue(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 3.0f))
     assertTrue(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 9.0f))
     assertTrue(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 640, digitalCropFactor = 3.0f, totalZoom = 10.0f))
     assertTrue(ZoomEnhancementPipeline.shouldApplyLocalNeuralSr(fusedLong = 320, digitalCropFactor = 1.0f, totalZoom = 1.0f))
     assertEquals(0.88f, ZoomEnhancementPipeline.naturalTextureBlendRatio(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 4.0f), 0.001f)
     assertEquals(0.94f, ZoomEnhancementPipeline.naturalTextureBlendRatio(fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 9.0f), 0.001f)
+    assertEquals(0.98f, ZoomEnhancementPipeline.effectiveNeuralBlendRatio(EnhancementPreset.ULTRA_SHARP, fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 10.0f), 0.001f)
+    assertEquals(0.98f, ZoomEnhancementPipeline.effectiveNeuralBlendRatio(EnhancementPreset.TEXT_DETAIL, fusedLong = 1536, digitalCropFactor = 1.0f, totalZoom = 4.0f), 0.001f)
   }
 
   @Test
@@ -153,5 +160,61 @@ class ExampleUnitTest {
     )
     assertTrue(telePrompt.contains("telephoto zoomed"))
     assertFalse(telePrompt.contains("Telephoto Macro"))
+  }
+
+  @Test
+  fun gradio_api_parser_extracts_endpoint_and_after_slider_image() {
+    val sampleInfo = """
+      {
+        "named_endpoints": {
+          "/process": {
+            "parameters": [
+              {"parameter_name": "input_image", "python_type": {"type": "filepath"}, "parameter_has_default": false},
+              {"parameter_name": "prompt", "python_type": {"type": "str"}, "parameter_has_default": true, "parameter_default": "default"},
+              {"parameter_name": "upscale_factor", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 2}
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+
+    val ep = GradioApiParser.selectEndpointFromInfo(sampleInfo)
+    assertNotNull(ep)
+    assertEquals("process", ep!!.apiName)
+    assertEquals(3, ep.parameters.size)
+
+    val payload = GradioApiParser.buildCallDataArray(
+      endpoint = ep,
+      uploadedServerPath = "/tmp/gradio/123/zoom_capture.jpg",
+      prompt = "sharp architectural photo",
+      negativePrompt = "blurry",
+      upscaleFactor = 2,
+      denoiseStrength = 0.35f,
+      controlnetScale = 0.7f,
+    )
+    assertEquals("/tmp/gradio/123/zoom_capture.jpg", payload.getJSONObject(0).getString("path"))
+    assertEquals("sharp architectural photo", payload.getString(1))
+    assertEquals(2, payload.getInt(2))
+
+    // ImageSlider returns [before, after]; parser must always pick the AFTER url
+    val sliderComplete = """
+      [
+        [
+          {"url": "https://example.hf.space/gradio_api/file=/tmp/before.png"},
+          {"url": "https://example.hf.space/gradio_api/file=/tmp/after_enhanced.png"}
+        ]
+      ]
+    """.trimIndent()
+    val pickedUrl = GradioApiParser.parseCompleteImageUrl(sliderComplete, "https://example.hf.space")
+    assertEquals("https://example.hf.space/gradio_api/file=/tmp/after_enhanced.png", pickedUrl)
+  }
+
+  @Test
+  fun default_engines_include_onnx_transformers_and_free_cloud() {
+    val settings = UserSettings()
+    assertEquals(OfflineAiModel.AUTO, settings.offlineAiModel)
+    assertEquals(FreeCloudEngine.AUTO, settings.freeCloudEngine)
+    assertTrue(OfflineAiModel.ULTRASHARP_V2.downloadUrl!!.startsWith("https://huggingface.co/Kim2091/UltraSharpV2/"))
+    assertTrue(OfflineAiModel.SWIN2SR_REAL.downloadUrl!!.startsWith("https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/"))
   }
 }

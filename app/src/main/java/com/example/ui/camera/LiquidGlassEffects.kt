@@ -46,16 +46,16 @@ fun Modifier.liquidGlassBubble(
   val bubbleScale by animateFloatAsState(
     targetValue = if (isPressed) pressedScale else 1.0f,
     animationSpec = spring(
-      dampingRatio = 0.44f,
-      stiffness = Spring.StiffnessMediumLow,
+      dampingRatio = 0.56f,
+      stiffness = 560f,
     ),
     label = "liquid_bubble_scale",
   )
 
   val sheenAlpha by animateFloatAsState(
-    targetValue = if (isPressed) 0.17f else 0.0f,
+    targetValue = if (isPressed) 0.19f else 0.0f,
     animationSpec = tween(
-      durationMillis = if (isPressed) 90 else 250,
+      durationMillis = if (isPressed) 85 else 210,
       easing = FastOutSlowInEasing,
     ),
     label = "liquid_bubble_sheen",
@@ -67,19 +67,19 @@ fun Modifier.liquidGlassBubble(
     } else {
       Color(0xFF0A0A0C).copy(alpha = baseBlackAlpha)
     },
-    animationSpec = tween(220, easing = FastOutSlowInEasing),
+    animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
     label = "liquid_bubble_fill",
   )
 
   val topRimColor by animateColorAsState(
     targetValue = if (active) activeColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.30f),
-    animationSpec = tween(220, easing = FastOutSlowInEasing),
+    animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
     label = "liquid_bubble_rim_top",
   )
 
   val bottomRimColor by animateColorAsState(
     targetValue = if (active) activeColor.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.07f),
-    animationSpec = tween(220, easing = FastOutSlowInEasing),
+    animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
     label = "liquid_bubble_rim_bottom",
   )
 

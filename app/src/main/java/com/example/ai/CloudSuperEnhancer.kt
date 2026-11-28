@@ -1,91 +1,33 @@
 package com.example.ai
 
 import android.graphics.Bitmap
-import android.util.Log
 import com.example.domain.EnhancementPreset
+import com.example.domain.FreeCloudEngine
 import com.example.domain.LensProfile
 import com.example.domain.ZoomMath
-import com.google.firebase.Firebase
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.ImageConfig
-import com.google.firebase.ai.type.ImagePart
-import com.google.firebase.ai.type.ImageSize
-import com.google.firebase.ai.type.ResponseModality
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import kotlin.math.max
-import kotlin.math.roundToInt
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.withTimeout
 
 /**
- * Cloud generative telephoto restoration engine backed by Firebase AI Logic
- * (`gemini-nano-banana-2.1` / Nano Banana 2.1). Reconstructs fine photographic textures,
- * architectural lines, foliage, and distant details while keeping exact scene geometry.
+ * 100% Free Generative Cloud Restoration façade backed by public Hugging Face ZeroGPU
+ * endpoints (`Finegrain Image Enhancer` Diffusion + `AuraSR-v2` GigaGAN).
+ * Requires zero credit card or Google Cloud billing.
  */
 object CloudSuperEnhancer {
-
-  private const val TAG = "CloudSuperEnhancer"
-  private const val MODEL_NAME = "gemini-nano-banana-2.1"
-
-  private val imageModel by lazy {
-    val config = generationConfig {
-      responseModalities = listOf(ResponseModality.IMAGE)
-      imageConfig = ImageConfig.builder()
-        .setImageSize(ImageSize.SIZE_2K)
-        .build()
-    }
-    Firebase.ai.generativeModel(
-      modelName = MODEL_NAME,
-      generationConfig = config,
-    )
-  }
 
   suspend fun enhancePhoto(
     source: Bitmap,
     zoomRatio: Float,
     preset: EnhancementPreset,
     lensProfile: LensProfile = LensProfile.TELEPHOTO,
-  ): Bitmap {
-    // Keep upload payload fast and well under the 20MB inline media ceiling
-    val prepared = prepareForUpload(source, maxLongEdge = 1280)
-    val prompt = buildRestorationPrompt(zoomRatio, preset, lensProfile)
-
-    return try {
-      val response = withTimeout(60_000L) {
-        imageModel.generateContent(
-          content {
-            image(prepared)
-            text(prompt)
-          },
-        )
-      }
-      val imagePart = response.candidates.firstOrNull()
-        ?.content?.parts?.filterIsInstance<ImagePart>()
-        ?.firstOrNull()
-      imagePart?.image
-        ?: throw IllegalStateException("A IA na nuvem não retornou nenhuma imagem aprimorada.")
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: Exception) {
-      Log.e(TAG, "Cloud enhancement failed", e)
-      throw e
-    } finally {
-      if (prepared !== source) {
-        prepared.recycle()
-      }
-    }
-  }
-
-  private fun prepareForUpload(source: Bitmap, maxLongEdge: Int): Bitmap {
-    val longEdge = max(source.width, source.height)
-    if (longEdge <= maxLongEdge) return source
-    val scale = maxLongEdge.toFloat() / longEdge
-    return Bitmap.createScaledBitmap(
-      source,
-      (source.width * scale).roundToInt().coerceAtLeast(1),
-      (source.height * scale).roundToInt().coerceAtLeast(1),
-      true,
+    engineChoice: FreeCloudEngine = FreeCloudEngine.AUTO,
+    hfToken: String = "",
+  ): CloudEnhancementOutput {
+    return FreeGenerativeEnhancer.enhancePhoto(
+      source = source,
+      zoomRatio = zoomRatio,
+      preset = preset,
+      lensProfile = lensProfile,
+      engineChoice = engineChoice,
+      hfToken = hfToken,
     )
   }
 

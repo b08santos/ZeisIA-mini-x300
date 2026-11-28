@@ -176,25 +176,11 @@ class ZoomEnhancementPipeline(
 
     if (useCloudAi && totalZoom >= 1.5f) {
       val fusedLongForCloud = max(fused.width, fused.height)
-      val cloudSource: Bitmap = if (totalZoom >= 10f || fusedLongForCloud <= 520) {
-        val preTargetLong = 256
-        val preInput = if (fusedLongForCloud > preTargetLong) {
-          val ratio = preTargetLong.toFloat() / fusedLongForCloud
-          Bitmap.createScaledBitmap(
-            fused,
-            (fused.width * ratio).roundToInt().coerceAtLeast(64),
-            (fused.height * ratio).roundToInt().coerceAtLeast(64),
-            true,
-          )
-        } else {
-          fused
-        }
+      // Preserve 100% of real optical/drizzle detail! Only run local 4x pre-SR on tiny crops (< 520px).
+      val cloudSource: Bitmap = if (fusedLongForCloud < 520) {
         val (preCleaned, preModelUsed) = runCatching {
-          superResolutionEngine.upscale4x(preInput, offlineAiModel)
+          superResolutionEngine.upscale4x(fused, offlineAiModel)
         }.getOrElse { fused to false }
-        if (preInput !== fused && preInput !== refFrame) {
-          preInput.recycle()
-        }
         if (preModelUsed) {
           if (fused !== refFrame) fused.recycle()
           preCleaned
@@ -214,19 +200,41 @@ class ZoomEnhancementPipeline(
         engineChoice = freeCloudEngine,
         hfToken = hfToken,
       )
-      val cloudBitmap = cloudOut.bitmap
+      val rawCloud = cloudOut.bitmap
+      val minOutLong = max(fusedLongForCloud, 1536).coerceAtMost(MAX_FINAL_LONG_EDGE)
+      val rawCloudLong = max(rawCloud.width, rawCloud.height)
+      val sizedCloud = if (rawCloudLong < minOutLong) {
+        val scale = minOutLong.toFloat() / rawCloudLong
+        val up = Bitmap.createScaledBitmap(
+          rawCloud,
+          (rawCloud.width * scale).roundToInt().coerceAtLeast(1),
+          (rawCloud.height * scale).roundToInt().coerceAtLeast(1),
+          true,
+        )
+        if (up !== rawCloud) rawCloud.recycle()
+        up
+      } else {
+        rawCloud
+      }
+      val polishedCloud = FlagshipImageEnhancer.polishCloudResult(
+        source = sizedCloud,
+        preset = preset,
+        zoomRatio = totalZoom,
+      )
+      if (polishedCloud !== sizedCloud) sizedCloud.recycle()
+
       val originalCompare = if (
-        refFrame.width == cloudBitmap.width && refFrame.height == cloudBitmap.height
+        refFrame.width == polishedCloud.width && refFrame.height == polishedCloud.height
       ) {
         refFrame.copy(Bitmap.Config.ARGB_8888, false)
       } else {
-        Bitmap.createScaledBitmap(refFrame, cloudBitmap.width, cloudBitmap.height, true)
+        Bitmap.createScaledBitmap(refFrame, polishedCloud.width, polishedCloud.height, true)
       }
       val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
       return@withContext CaptureResult(
         originalCropBitmap = originalCompare,
         baseSrBitmap = cloudSource,
-        enhancedBitmap = cloudBitmap,
+        enhancedBitmap = polishedCloud,
         savedUri = null,
         telemetry = PipelineTelemetry(
           totalZoom = totalZoom,
@@ -240,8 +248,8 @@ class ZoomEnhancementPipeline(
           engineDisplayName = cloudOut.engineName,
           inputWidth = inputW,
           inputHeight = inputH,
-          outputWidth = cloudBitmap.width,
-          outputHeight = cloudBitmap.height,
+          outputWidth = polishedCloud.width,
+          outputHeight = polishedCloud.height,
           processingTimeMs = elapsedMs,
         ),
         preset = preset,
@@ -421,7 +429,29 @@ class ZoomEnhancementPipeline(
         engineChoice = freeCloudEngine,
         hfToken = hfToken,
       )
-      val cloudBitmap = cloudOut.bitmap
+      val rawCloud = cloudOut.bitmap
+      val minOutLong = max(max(current.baseSrBitmap.width, current.baseSrBitmap.height), 1536)
+        .coerceAtMost(MAX_FINAL_LONG_EDGE)
+      val rawCloudLong = max(rawCloud.width, rawCloud.height)
+      val sizedCloud = if (rawCloudLong < minOutLong) {
+        val scale = minOutLong.toFloat() / rawCloudLong
+        val up = Bitmap.createScaledBitmap(
+          rawCloud,
+          (rawCloud.width * scale).roundToInt().coerceAtLeast(1),
+          (rawCloud.height * scale).roundToInt().coerceAtLeast(1),
+          true,
+        )
+        if (up !== rawCloud) rawCloud.recycle()
+        up
+      } else {
+        rawCloud
+      }
+      val cloudBitmap = FlagshipImageEnhancer.polishCloudResult(
+        source = sizedCloud,
+        preset = newPreset,
+        zoomRatio = current.telemetry.totalZoom,
+      )
+      if (cloudBitmap !== sizedCloud) sizedCloud.recycle()
       val originalResized = if (
         current.originalCropBitmap.width == cloudBitmap.width &&
           current.originalCropBitmap.height == cloudBitmap.height

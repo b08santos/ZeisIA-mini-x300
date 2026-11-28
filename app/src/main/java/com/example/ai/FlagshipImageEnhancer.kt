@@ -198,6 +198,106 @@ object FlagshipImageEnhancer {
   }
 
   /**
+   * Non-destructive flagship color, haze-clearing contrast, and crisp micro-edge finish
+   * applied on top of generative cloud outputs so colors pop with DSLR vibrancy (rich foliage,
+   * terracotta roofs, crisp whites) without introducing painterly artifacts or sky noise.
+   */
+  fun polishCloudResult(
+    source: Bitmap,
+    preset: EnhancementPreset,
+    zoomRatio: Float = 10f,
+  ): Bitmap {
+    val width = source.width
+    val height = source.height
+    val count = width * height
+    if (width < 8 || height < 8) return source
+
+    val pixels = IntArray(count)
+    source.getPixels(pixels, 0, width, 0, 0, width, height)
+
+    val yPlane = FloatArray(count)
+    val cbPlane = FloatArray(count)
+    val crPlane = FloatArray(count)
+
+    for (i in 0 until count) {
+      val p = pixels[i]
+      val r = ((p ushr 16) and 0xFF).toFloat()
+      val g = ((p ushr 8) and 0xFF).toFloat()
+      val b = (p and 0xFF).toFloat()
+      yPlane[i] = 0.299f * r + 0.587f * g + 0.114f * b
+      cbPlane[i] = -0.168736f * r - 0.331264f * g + 0.5f * b
+      crPlane[i] = 0.5f * r - 0.418688f * g - 0.081312f * b
+    }
+
+    val structureMask = buildStructureActivityMask(yPlane, width, height)
+    val zoomFactor = ((zoomRatio - 1f) / 25f).coerceIn(0f, 1f)
+
+    val hazeClearedY = applyLocalTileContrast(
+      src = yPlane,
+      structureMask = structureMask,
+      width = width,
+      height = height,
+      strength = when (preset) {
+        EnhancementPreset.NATURAL -> 0.14f + 0.04f * zoomFactor
+        EnhancementPreset.ULTRA_SHARP -> 0.22f + 0.06f * zoomFactor
+        EnhancementPreset.TEXT_DETAIL -> 0.26f + 0.06f * zoomFactor
+      },
+    )
+
+    val sharpY = contrastAdaptiveSharpen(
+      src = hazeClearedY,
+      structureMask = structureMask,
+      width = width,
+      height = height,
+      strength = when (preset) {
+        EnhancementPreset.NATURAL -> 0.24f
+        EnhancementPreset.ULTRA_SHARP -> 0.40f
+        EnhancementPreset.TEXT_DETAIL -> 0.52f
+      },
+    )
+
+    val toneLut = buildFilmicToneLut(
+      contrastPower = when (preset) {
+        EnhancementPreset.NATURAL -> 1.07f
+        EnhancementPreset.ULTRA_SHARP -> 1.13f
+        EnhancementPreset.TEXT_DETAIL -> 1.16f
+      },
+      shadowDepth = when (preset) {
+        EnhancementPreset.NATURAL -> 0.02f
+        EnhancementPreset.ULTRA_SHARP -> 0.038f
+        EnhancementPreset.TEXT_DETAIL -> 0.042f
+      },
+      highlightCompress = 0.028f,
+    )
+
+    val vibranceBoost = when (preset) {
+      EnhancementPreset.NATURAL -> 1.12f
+      EnhancementPreset.ULTRA_SHARP -> 1.18f
+      EnhancementPreset.TEXT_DETAIL -> 1.10f
+    }
+
+    val outPixels = IntArray(count)
+    for (i in 0 until count) {
+      val lumaInt = sharpY[i].toInt().coerceIn(0, 255)
+      val frac = (sharpY[i] - lumaInt).coerceIn(0f, 1f)
+      val nextIdx = min(255, lumaInt + 1)
+      val curvedY = toneLut[lumaInt] * (1f - frac) + toneLut[nextIdx] * frac
+
+      val normY = curvedY / 255f
+      val chromaDamp = 0.88f + 0.12f * (1f - abs(normY - 0.5f) * 2f)
+      val cb = cbPlane[i] * vibranceBoost * chromaDamp
+      val cr = crPlane[i] * vibranceBoost * chromaDamp
+
+      val r = (curvedY + 1.402f * cr + 0.5f).toInt().coerceIn(0, 255)
+      val g = (curvedY - 0.344136f * cb - 0.714136f * cr + 0.5f).toInt().coerceIn(0, 255)
+      val b = (curvedY + 1.772f * cb + 0.5f).toInt().coerceIn(0, 255)
+      outPixels[i] = Color.rgb(r, g, b)
+    }
+
+    return Bitmap.createBitmap(outPixels, width, height, Bitmap.Config.ARGB_8888)
+  }
+
+  /**
    * Computes a smooth [0.05..1.0] structure activity mask so flat overcast skies & smooth walls
    * stay completely free of grain/halos while roofs, windows, signs, and foliage receive full punch.
    */

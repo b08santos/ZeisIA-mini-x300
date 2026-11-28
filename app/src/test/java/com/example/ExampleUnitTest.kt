@@ -220,48 +220,55 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun extreme_zoom_activates_aggressive_generative_tuning_and_tile_pro_params() {
-    val lowZoomTuning = GradioApiParser.computeGenerativeTuning(zoomRatio = 5f, preset = EnhancementPreset.NATURAL)
-    val extremeTuning = GradioApiParser.computeGenerativeTuning(zoomRatio = 50f, preset = EnhancementPreset.ULTRA_SHARP)
+  fun flux_kontext_and_faithful_finegrain_map_gradio_params_cleanly() {
+    val fluxTuning = GradioApiParser.computeGenerativeTuning(
+      zoomRatio = 20f,
+      preset = EnhancementPreset.ULTRA_SHARP,
+      spaceKind = com.example.ai.SpaceKind.FLUX_KONTEXT,
+    )
+    assertEquals(2.5f, fluxTuning.guidanceScale, 0.01f)
+    assertEquals(24, fluxTuning.numSteps)
 
-    assertTrue(extremeTuning.denoiseStrength > lowZoomTuning.denoiseStrength)
-    assertTrue(extremeTuning.creativity >= 0.70f)
-    assertTrue(extremeTuning.controlnetScale < lowZoomTuning.controlnetScale)
-    assertEquals(1024, extremeTuning.targetResolution)
-    assertTrue(extremeTuning.numSteps >= 22)
+    val finegrainTuning = GradioApiParser.computeGenerativeTuning(
+      zoomRatio = 30f,
+      preset = EnhancementPreset.ULTRA_SHARP,
+      spaceKind = com.example.ai.SpaceKind.FINEGRAIN,
+    )
+    assertTrue(finegrainTuning.controlnetScale >= 0.70f)
+    assertTrue(finegrainTuning.denoiseStrength <= 0.45f)
 
-    val tileUpscalerInfo = """
+    val fluxKontextInfo = """
       {
         "named_endpoints": {
-          "/gradio_process_image": {
+          "/infer": {
             "parameters": [
               {"parameter_name": "input_image", "python_type": {"type": "filepath"}, "parameter_has_default": false},
-              {"parameter_name": "resolution", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 512},
-              {"parameter_name": "num_inference_steps", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 20},
-              {"parameter_name": "strength", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 0.4},
-              {"parameter_name": "hdr", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 0.0},
-              {"parameter_name": "guidance_scale", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 3.0}
+              {"parameter_name": "prompt", "python_type": {"type": "str"}, "parameter_has_default": true, "parameter_default": ""},
+              {"parameter_name": "seed", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 42},
+              {"parameter_name": "randomize_seed", "python_type": {"type": "bool"}, "parameter_has_default": true, "parameter_default": true},
+              {"parameter_name": "guidance_scale", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 2.5},
+              {"parameter_name": "steps", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 28}
             ]
           }
         }
       }
     """.trimIndent()
 
-    val ep = GradioApiParser.selectEndpointFromInfo(tileUpscalerInfo)
+    val ep = GradioApiParser.selectEndpointFromInfo(fluxKontextInfo)
     assertNotNull(ep)
-    assertEquals("gradio_process_image", ep!!.apiName)
+    assertEquals("infer", ep!!.apiName)
 
     val payload = GradioApiParser.buildCallDataArray(
       endpoint = ep,
       uploadedServerPath = "/tmp/gradio/crop.jpg",
-      prompt = "crisp brick wall and foliage",
+      prompt = "restore crisp building windows and terracotta roof tiles",
       negativePrompt = "blurry",
-      tuning = extremeTuning,
+      tuning = fluxTuning,
+      spaceKind = com.example.ai.SpaceKind.FLUX_KONTEXT,
     )
-    assertEquals(1024, payload.getInt(1))
-    assertEquals(24, payload.getInt(2))
-    assertEquals(0.65, payload.getDouble(3), 0.01)
-    assertEquals(0.40, payload.getDouble(4), 0.01)
-    assertEquals(6.5, payload.getDouble(5), 0.01)
+    assertEquals("restore crisp building windows and terracotta roof tiles", payload.getString(1))
+    assertEquals(true, payload.getBoolean(3))
+    assertEquals(2.5, payload.getDouble(4), 0.01)
+    assertEquals(24, payload.getInt(5))
   }
 }

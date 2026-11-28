@@ -75,9 +75,9 @@ enum class FreeCloudEngine(
   val displayName: String,
   val shortBadge: String,
 ) {
-  AUTO("Automático (Tile PRO → Finegrain → SUPIR)", "IA Grátis"),
-  TILE_PRO("Tile PRO (ControlNet Difusão Máxima)", "Tile PRO"),
-  FINEGRAIN_DIFFUSION("Finegrain (Difusão + UltraSharp)", "Finegrain"),
+  AUTO("Automático (FLUX Kontext → SeedVR2 → Finegrain)", "IA Grátis"),
+  TILE_PRO("FLUX Kontext (Edição Fotorrealista)", "FLUX Kontext"),
+  FINEGRAIN_DIFFUSION("Finegrain (Difusão Fiel)", "Finegrain"),
   AURASR_V2("AuraSR-v2 (GigaGAN 4x Rápido)", "AuraSR-v2"),
 }
 

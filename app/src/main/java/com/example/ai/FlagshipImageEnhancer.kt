@@ -298,6 +298,63 @@ object FlagshipImageEnhancer {
   }
 
   /**
+   * Halo-free, sharpening-free color & clean white/tone lift for generative AI cloud outputs.
+   * Never applies CAS or local contrast clamping (preventing fried edges and crushed dark balconies),
+   * gently lifting natural foliage/terracotta vibrancy so results look clean and lively.
+   */
+  fun gentleCloudColorFinish(
+    source: Bitmap,
+    preset: EnhancementPreset,
+  ): Bitmap {
+    val width = source.width
+    val height = source.height
+    val count = width * height
+    if (width < 8 || height < 8) return source
+
+    val vibranceBoost = when (preset) {
+      EnhancementPreset.NATURAL -> 1.07f
+      EnhancementPreset.ULTRA_SHARP -> 1.13f
+      EnhancementPreset.TEXT_DETAIL -> 1.09f
+    }
+    val gammaLift = when (preset) {
+      EnhancementPreset.NATURAL -> 1.02f
+      EnhancementPreset.ULTRA_SHARP -> 1.05f
+      EnhancementPreset.TEXT_DETAIL -> 1.04f
+    }
+
+    val pixels = IntArray(count)
+    source.getPixels(pixels, 0, width, 0, 0, width, height)
+    val outPixels = IntArray(count)
+
+    for (i in 0 until count) {
+      val p = pixels[i]
+      val r = ((p ushr 16) and 0xFF).toFloat()
+      val g = ((p ushr 8) and 0xFF).toFloat()
+      val b = (p and 0xFF).toFloat()
+
+      val y = 0.299f * r + 0.587f * g + 0.114f * b
+      val cb = -0.168736f * r - 0.331264f * g + 0.5f * b
+      val cr = 0.5f * r - 0.418688f * g - 0.081312f * b
+
+      // Gentle midtone contrast without crushing shadows or clipping sky
+      val normY = (y / 255f).coerceIn(0f, 1f)
+      val smoothY = ((normY + (gammaLift - 1f) * normY * (1f - normY) * (normY - 0.38f) * 2.2f) * 255f)
+        .coerceIn(0f, 255f)
+
+      val chromaDamp = 0.88f + 0.12f * (1f - abs(normY - 0.5f) * 2f)
+      val cbs = cb * vibranceBoost * chromaDamp
+      val crs = cr * vibranceBoost * chromaDamp
+
+      val nr = (smoothY + 1.402f * crs + 0.5f).toInt().coerceIn(0, 255)
+      val ng = (smoothY - 0.344136f * cbs - 0.714136f * crs + 0.5f).toInt().coerceIn(0, 255)
+      val nb = (smoothY + 1.772f * cbs + 0.5f).toInt().coerceIn(0, 255)
+      outPixels[i] = Color.rgb(nr, ng, nb)
+    }
+
+    return Bitmap.createBitmap(outPixels, width, height, Bitmap.Config.ARGB_8888)
+  }
+
+  /**
    * Computes a smooth [0.05..1.0] structure activity mask so flat overcast skies & smooth walls
    * stay completely free of grain/halos while roofs, windows, signs, and foliage receive full punch.
    */

@@ -29,9 +29,10 @@ data class CloudEnhancementOutput(
 )
 
 enum class SpaceKind {
-  FLUX_KONTEXT,
+  QWEN_EDIT,
   SEEDVR2,
   FINEGRAIN,
+  FLUX_KONTEXT,
   SUPIR,
   AURASR,
 }
@@ -39,6 +40,7 @@ enum class SpaceKind {
 data class GradioParameterSpec(
   val name: String,
   val type: String,
+  val component: String = "",
   val defaultValue: Any?,
 )
 
@@ -60,7 +62,7 @@ data class GenerativeTuningConfig(
 )
 
 /**
- * Pure Kotlin Gradio 4/5 REST + SSE schema parser and photorealistic payload builder
+ * Pure Kotlin Gradio 4/5 REST + SSE schema parser and VLM-guided photorealistic payload builder
  * (unit-testable on JVM).
  */
 object GradioApiParser {
@@ -70,12 +72,12 @@ object GradioApiParser {
     val named = root.optJSONObject("named_endpoints")
     val preferredOrder = listOf(
       "/infer",
+      "/predict",
       "/process",
       "/process_image",
       "/upscale",
       "/enhance",
       "/stage2_process",
-      "/predict",
       "/gradio_process_image",
     )
 
@@ -119,10 +121,9 @@ object GradioApiParser {
       val paramName = obj.optString("parameter_name").ifBlank {
         obj.optString("label", "param_$i")
       }
+      val component = obj.optString("component").lowercase()
       val typeObj = obj.optJSONObject("python_type")
-      val typeStr = typeObj?.optString("type").orEmpty().ifBlank {
-        obj.optString("component").lowercase()
-      }
+      val typeStr = typeObj?.optString("type").orEmpty().ifBlank { component }
       val defaultVal = if (obj.optBoolean("parameter_has_default", false)) {
         val raw = obj.opt("parameter_default")
         if (raw == JSONObject.NULL) null else raw
@@ -132,99 +133,104 @@ object GradioApiParser {
       list += GradioParameterSpec(
         name = paramName,
         type = typeStr,
+        component = component,
         defaultValue = defaultVal,
       )
     }
     return list
   }
 
-  /**
-   * Computes crisp photorealistic parameters tailored to each model family:
-   * - `FLUX_KONTEXT`: Distilled flow-matching CFG ~2.5, 22 steps (never over-burns colors/shapes)
-   * - `FINEGRAIN` / `SUPIR`: High structural fidelity (`resemblance = 0.72..0.80`) with crisp
-   *   `denoise = 0.34..0.44` so building windows & foliage sharpen cleanly without oil-paint blobs
-   */
   fun computeGenerativeTuning(
     zoomRatio: Float,
     preset: EnhancementPreset,
-    spaceKind: SpaceKind = SpaceKind.FINEGRAIN,
+    spaceKind: SpaceKind = SpaceKind.QWEN_EDIT,
   ): GenerativeTuningConfig {
-    if (spaceKind == SpaceKind.FLUX_KONTEXT) {
-      return GenerativeTuningConfig(
+    return when (spaceKind) {
+      SpaceKind.QWEN_EDIT -> GenerativeTuningConfig(
         upscaleFactor = 2,
         targetResolution = 1280,
-        denoiseStrength = 0.42f,
+        denoiseStrength = 0.45f,
         creativity = 0.45f,
-        controlnetScale = 0.76f,
-        hdr = 0.28f,
-        guidanceScale = 2.5f,
-        numSteps = if (zoomRatio >= 20f) 24 else 20,
+        controlnetScale = 0.80f,
+        hdr = 0.20f,
+        guidanceScale = 4.0f,
+        numSteps = if (zoomRatio >= 20f) 28 else 24,
       )
-    }
-    return when {
-      zoomRatio >= 24f -> when (preset) {
-        EnhancementPreset.NATURAL -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.38f,
-          creativity = 0.44f,
-          controlnetScale = 0.74f,
-          hdr = 0.25f,
-          guidanceScale = 4.5f,
-          numSteps = 20,
-        )
-        EnhancementPreset.ULTRA_SHARP -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.44f,
-          creativity = 0.50f,
-          controlnetScale = 0.72f,
-          hdr = 0.35f,
-          guidanceScale = 5.0f,
-          numSteps = 22,
-        )
-        EnhancementPreset.TEXT_DETAIL -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.36f,
-          creativity = 0.42f,
-          controlnetScale = 0.78f,
-          hdr = 0.30f,
-          guidanceScale = 4.5f,
-          numSteps = 22,
-        )
-      }
-      else -> when (preset) {
-        EnhancementPreset.NATURAL -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.30f,
-          creativity = 0.35f,
-          controlnetScale = 0.78f,
-          hdr = 0.20f,
-          guidanceScale = 4.0f,
-          numSteps = 18,
-        )
-        EnhancementPreset.ULTRA_SHARP -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.38f,
-          creativity = 0.45f,
-          controlnetScale = 0.74f,
-          hdr = 0.30f,
-          guidanceScale = 4.5f,
-          numSteps = 20,
-        )
-        EnhancementPreset.TEXT_DETAIL -> GenerativeTuningConfig(
-          upscaleFactor = 2,
-          targetResolution = 1280,
-          denoiseStrength = 0.32f,
-          creativity = 0.38f,
-          controlnetScale = 0.80f,
-          hdr = 0.25f,
-          guidanceScale = 4.5f,
-          numSteps = 20,
-        )
+      SpaceKind.FLUX_KONTEXT -> GenerativeTuningConfig(
+        upscaleFactor = 2,
+        targetResolution = 1280,
+        denoiseStrength = 0.35f,
+        creativity = 0.35f,
+        controlnetScale = 0.82f,
+        hdr = 0.15f,
+        guidanceScale = 2.0f,
+        numSteps = 20,
+      )
+      else -> when {
+        zoomRatio >= 24f -> when (preset) {
+          EnhancementPreset.NATURAL -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.34f,
+            creativity = 0.40f,
+            controlnetScale = 0.78f,
+            hdr = 0.18f,
+            guidanceScale = 4.5f,
+            numSteps = 20,
+          )
+          EnhancementPreset.ULTRA_SHARP -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.40f,
+            creativity = 0.46f,
+            controlnetScale = 0.75f,
+            hdr = 0.24f,
+            guidanceScale = 5.0f,
+            numSteps = 22,
+          )
+          EnhancementPreset.TEXT_DETAIL -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.35f,
+            creativity = 0.40f,
+            controlnetScale = 0.80f,
+            hdr = 0.22f,
+            guidanceScale = 4.5f,
+            numSteps = 22,
+          )
+        }
+        else -> when (preset) {
+          EnhancementPreset.NATURAL -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.28f,
+            creativity = 0.32f,
+            controlnetScale = 0.82f,
+            hdr = 0.15f,
+            guidanceScale = 4.0f,
+            numSteps = 18,
+          )
+          EnhancementPreset.ULTRA_SHARP -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.34f,
+            creativity = 0.40f,
+            controlnetScale = 0.78f,
+            hdr = 0.22f,
+            guidanceScale = 4.5f,
+            numSteps = 20,
+          )
+          EnhancementPreset.TEXT_DETAIL -> GenerativeTuningConfig(
+            upscaleFactor = 2,
+            targetResolution = 1280,
+            denoiseStrength = 0.30f,
+            creativity = 0.35f,
+            controlnetScale = 0.82f,
+            hdr = 0.18f,
+            guidanceScale = 4.5f,
+            numSteps = 20,
+          )
+        }
       }
     }
   }
@@ -235,7 +241,7 @@ object GradioApiParser {
     prompt: String,
     negativePrompt: String,
     tuning: GenerativeTuningConfig,
-    spaceKind: SpaceKind = SpaceKind.FINEGRAIN,
+    spaceKind: SpaceKind = SpaceKind.QWEN_EDIT,
   ): JSONArray {
     val fileData = JSONObject().apply {
       put("path", uploadedServerPath)
@@ -249,17 +255,31 @@ object GradioApiParser {
     for (param in endpoint.parameters) {
       val lowerName = param.name.lowercase()
       val lowerType = param.type.lowercase()
+      val lowerComp = param.component.lowercase()
       val isImageParam = !imageAssigned && (
         "image" in lowerName ||
           "img" in lowerName ||
           "media" in lowerName ||
-          "input" in lowerName && ("filepath" in lowerType || "file" in lowerType) ||
+          "gallery" in lowerComp ||
+          ("input" in lowerName && ("filepath" in lowerType || "file" in lowerType)) ||
           "filepath" in lowerType ||
           "image" in lowerType
         )
 
       if (isImageParam) {
-        data.put(fileData)
+        val imagePayload: Any = when {
+          "gallery" in lowerComp || ("gallery" in lowerType) -> {
+            JSONArray().put(
+              JSONObject().apply {
+                put("image", fileData)
+                put("caption", JSONObject.NULL)
+              },
+            )
+          }
+          "list" in lowerType -> JSONArray().put(fileData)
+          else -> fileData
+        }
+        data.put(imagePayload)
         imageAssigned = true
         continue
       }
@@ -303,14 +323,24 @@ object GradioApiParser {
           lowerName == "conditioning_scale" -> {
           data.put(tuning.controlnetScale.toDouble())
         }
-        lowerName == "guidance_scale" || lowerName == "cfg_scale" || lowerName == "s_cfg" -> {
+        lowerName == "true_cfg_scale" -> {
           data.put(tuning.guidanceScale.toDouble())
+        }
+        lowerName == "guidance_scale" || lowerName == "cfg_scale" || lowerName == "s_cfg" -> {
+          if (spaceKind == SpaceKind.QWEN_EDIT && param.defaultValue != null) {
+            data.put(param.defaultValue)
+          } else {
+            data.put(tuning.guidanceScale.toDouble())
+          }
         }
         lowerName == "num_inference_steps" || lowerName == "steps" || lowerName == "edm_steps" -> {
           data.put(tuning.numSteps)
         }
         lowerName == "randomize_seed" -> {
           data.put(true)
+        }
+        lowerName == "rewrite_prompt" -> {
+          data.put(false)
         }
         lowerName == "color_fix_type" -> {
           data.put(param.defaultValue ?: "Wavelet")
@@ -346,7 +376,7 @@ object GradioApiParser {
         denoiseStrength = denoiseStrength,
         creativity = denoiseStrength,
         controlnetScale = controlnetScale,
-        hdr = 0.30f,
+        hdr = 0.20f,
         guidanceScale = 4.5f,
         numSteps = 20,
       ),
@@ -354,11 +384,6 @@ object GradioApiParser {
     )
   }
 
-  /**
-   * Extracts the output image URL from a Gradio SSE `complete` JSON payload.
-   * When an endpoint returns an `ImageSlider` tuple (`[before, after]`), selects the LAST image
-   * so the enhanced result is always returned instead of the unenhanced input.
-   */
   fun parseCompleteImageUrl(dataJson: String, spaceBaseUrl: String): String? {
     val trimmed = dataJson.trim()
     val urls = mutableListOf<String>()
@@ -428,20 +453,22 @@ object GradioApiParser {
 }
 
 /**
- * 100% Free Photorealistic Cloud Super-Resolution Engine using public Hugging Face ZeroGPU Spaces:
- * 1. `black-forest-labs/FLUX.1-Kontext-Dev` (12B Flow-Matching photorealistic photo restoration)
- * 2. `bbqhan/SeedVR2-3B-Image-Upscale` & `ByteDance-Seed/SeedVR2-3B` (3B Restoration Transformer)
- * 3. `finegrain/finegrain-image-enhancer` (UltraSharp + Juggernaut + faithful ControlNet Tile)
- * 4. `Fabrice-TIERCELIN/SUPIR` (SDXL photorealistic restoration)
- * 5. `gokaygokay/AuraSR-v2` (GigaGAN 4x fast fallback)
+ * 100% Free VLM-Guided & Transformer Cloud Super-Resolution Engine on Hugging Face ZeroGPU:
+ * 1. `Qwen/Qwen-Image-Edit-2511` & `Qwen/Qwen-Image-Edit` (VLM-brain semantic redraw like Lovable)
+ * 2. `bbqhan/SeedVR2-3B-Image-Upscale` & `ByteDance-Seed/SeedVR2-3B` (straight-geometry blind restorer)
+ * 3. `finegrain/finegrain-image-enhancer` (faithful UltraSharp + ControlNet Tile)
+ * 4. `black-forest-labs/FLUX.1-Kontext-Dev` (flow-matching secondary editor)
+ * 5. `Fabrice-TIERCELIN/SUPIR` & `gokaygokay/AuraSR-v2` (fallbacks)
  */
 object FreeGenerativeEnhancer {
 
   private const val TAG = "FreeGenerativeEnhancer"
-  private const val FLUX_KONTEXT_SPACE = "https://black-forest-labs-flux-1-kontext-dev.hf.space"
+  private const val QWEN_EDIT_2511_SPACE = "https://qwen-qwen-image-edit-2511.hf.space"
+  private const val QWEN_EDIT_SPACE = "https://qwen-qwen-image-edit.hf.space"
   private const val SEEDVR2_IMAGE_SPACE = "https://bbqhan-seedvr2-3b-image-upscale.hf.space"
   private const val SEEDVR2_OFFICIAL_SPACE = "https://bytedance-seed-seedvr2-3b.hf.space"
   private const val FINEGRAIN_SPACE = "https://finegrain-finegrain-image-enhancer.hf.space"
+  private const val FLUX_KONTEXT_SPACE = "https://black-forest-labs-flux-1-kontext-dev.hf.space"
   private const val SUPIR_SPACE = "https://fabrice-tiercelin-supir.hf.space"
   private const val AURASR_SPACE = "https://gokaygokay-aurasr-v2.hf.space"
 
@@ -450,7 +477,7 @@ object FreeGenerativeEnhancer {
   private val httpClient = OkHttpClient.Builder()
     .connectTimeout(20, TimeUnit.SECONDS)
     .writeTimeout(40, TimeUnit.SECONDS)
-    .readTimeout(75, TimeUnit.SECONDS)
+    .readTimeout(80, TimeUnit.SECONDS)
     .followRedirects(true)
     .followSslRedirects(true)
     .build()
@@ -465,9 +492,9 @@ object FreeGenerativeEnhancer {
   ): CloudEnhancementOutput = withContext(Dispatchers.IO) {
     val spacesToTry = when (engineChoice) {
       FreeCloudEngine.TILE_PRO -> listOf(
-        SpaceTarget(FLUX_KONTEXT_SPACE, "FLUX.1 Kontext", maxInputLongEdge = 1024, kind = SpaceKind.FLUX_KONTEXT),
+        SpaceTarget(QWEN_EDIT_2511_SPACE, "Qwen Edit 2511", maxInputLongEdge = 1024, kind = SpaceKind.QWEN_EDIT),
+        SpaceTarget(QWEN_EDIT_SPACE, "Qwen Edit IA", maxInputLongEdge = 1024, kind = SpaceKind.QWEN_EDIT),
         SpaceTarget(SEEDVR2_IMAGE_SPACE, "SeedVR2-3B", maxInputLongEdge = 1024, kind = SpaceKind.SEEDVR2),
-        SpaceTarget(FINEGRAIN_SPACE, "Finegrain Difusão", maxInputLongEdge = 896, kind = SpaceKind.FINEGRAIN),
       )
       FreeCloudEngine.FINEGRAIN_DIFFUSION -> listOf(
         SpaceTarget(FINEGRAIN_SPACE, "Finegrain Difusão", maxInputLongEdge = 896, kind = SpaceKind.FINEGRAIN),
@@ -477,10 +504,12 @@ object FreeGenerativeEnhancer {
         SpaceTarget(AURASR_SPACE, "AuraSR-v2 Nuvem", maxInputLongEdge = 640, kind = SpaceKind.AURASR),
       )
       FreeCloudEngine.AUTO -> listOf(
-        SpaceTarget(FLUX_KONTEXT_SPACE, "FLUX.1 Kontext", maxInputLongEdge = 1024, kind = SpaceKind.FLUX_KONTEXT),
+        SpaceTarget(QWEN_EDIT_2511_SPACE, "Qwen Edit 2511", maxInputLongEdge = 1024, kind = SpaceKind.QWEN_EDIT),
+        SpaceTarget(QWEN_EDIT_SPACE, "Qwen Edit IA", maxInputLongEdge = 1024, kind = SpaceKind.QWEN_EDIT),
         SpaceTarget(SEEDVR2_IMAGE_SPACE, "SeedVR2-3B", maxInputLongEdge = 1024, kind = SpaceKind.SEEDVR2),
         SpaceTarget(SEEDVR2_OFFICIAL_SPACE, "SeedVR2 Oficial", maxInputLongEdge = 1024, kind = SpaceKind.SEEDVR2),
         SpaceTarget(FINEGRAIN_SPACE, "Finegrain Difusão", maxInputLongEdge = 896, kind = SpaceKind.FINEGRAIN),
+        SpaceTarget(FLUX_KONTEXT_SPACE, "FLUX.1 Kontext", maxInputLongEdge = 1024, kind = SpaceKind.FLUX_KONTEXT),
         SpaceTarget(SUPIR_SPACE, "SUPIR Restauração", maxInputLongEdge = 768, kind = SpaceKind.SUPIR),
         SpaceTarget(AURASR_SPACE, "AuraSR-v2 Nuvem", maxInputLongEdge = 640, kind = SpaceKind.AURASR),
       )
@@ -545,7 +574,7 @@ object FreeGenerativeEnhancer {
     val uploadedPath = uploadImage(spaceUrl, endpoint.apiPrefix, jpegBytes, hfToken)
     val prompt = buildRestorationPrompt(target.kind, zoomRatio, preset, lensProfile)
     val negativePrompt =
-      "blurry, soft focus, low resolution, jpeg artifacts, oil painting, watercolor, cartoon, anime, plastic skin, melted windows, distorted geometry"
+      "blurry, soft focus, low resolution, jpeg artifacts, halos, over-sharpened edges, crushed blacks, oil painting, watercolor, melted windows, distorted geometry"
     val tuning = GradioApiParser.computeGenerativeTuning(zoomRatio, preset, target.kind)
 
     val dataArray = GradioApiParser.buildCallDataArray(
@@ -703,28 +732,28 @@ object FreeGenerativeEnhancer {
     preset: EnhancementPreset,
     lensProfile: LensProfile,
   ): String {
-    if (kind == SpaceKind.FLUX_KONTEXT) {
+    if (kind == SpaceKind.QWEN_EDIT || kind == SpaceKind.FLUX_KONTEXT) {
       val focus = if (lensProfile == LensProfile.MACRO_TELE) {
-        "Reconstruct razor-sharp macro textures (insect eyes, leaf veins, fine hairs) with natural background bokeh"
+        "Reconstruct razor-sharp macro subject details (insect eyes, leaf veins, fine textures) with smooth optical background bokeh"
       } else {
-        "Restore crisp straight window frames, building balconies, terracotta roof tiles, red brick facades, signs, and lush detailed green tree leaves"
+        "Cleanly redraw and sharpen every building facade, straight window frame, balcony, red brick wall, terracotta roof tile, and green tree foliage with smooth natural lighting and vivid balanced DSLR colors"
       }
       val look = when (preset) {
-        EnhancementPreset.NATURAL -> "with authentic natural DSLR colors and balanced contrast"
-        EnhancementPreset.ULTRA_SHARP -> "with rich vibrant colors, crisp clarity, and flagship 50MP telephoto sharpness"
-        EnhancementPreset.TEXT_DETAIL -> "with razor-sharp edges, legible lettering, and high architectural contrast"
+        EnhancementPreset.NATURAL -> "keeping true-to-life photography lighting and smooth shadows"
+        EnhancementPreset.ULTRA_SHARP -> "delivering flagship 50MP telephoto clarity, clean clouds, rich colors, and crisp architectural lines"
+        EnhancementPreset.TEXT_DETAIL -> "maximizing crisp straight edges and legible lettering/signs"
       }
-      return "Enhance and restore this photograph to ultra-sharp flagship camera quality without changing the scene. $focus $look. Remove optical blur and haze while keeping the exact same buildings, framing, and proportions."
+      return "Restore and redraw this zoomed photograph into a crystal-clear, realistic flagship camera photo, $look. $focus. Keep the exact same buildings, framing, and proportions with zero blur, zero harsh halos, and zero crushed black shadows."
     }
 
     val subject = if (lensProfile == LensProfile.MACRO_TELE) {
-      "telephoto macro photography, razor sharp micro-textures, leaf veins, fine fibers, clean optical bokeh"
+      "telephoto macro photography, crisp micro-textures, leaf veins, fine fibers, smooth optical bokeh"
     } else {
-      "crisp telephoto DSLR photograph, sharp straight building windows, brick walls, terracotta roof tiles, realistic green tree foliage"
+      "clean telephoto DSLR photograph, crisp straight building windows, smooth stucco walls, brick facades, terracotta roof tiles, realistic green trees"
     }
     val style = when (preset) {
-      EnhancementPreset.NATURAL -> "true to life photographic colors, balanced dynamic range"
-      EnhancementPreset.ULTRA_SHARP -> "vibrant natural colors, crisp clarity, sharp architectural details"
+      EnhancementPreset.NATURAL -> "true to life photographic colors, smooth balanced dynamic range"
+      EnhancementPreset.ULTRA_SHARP -> "vibrant natural colors, crisp clarity, clean architectural details"
       EnhancementPreset.TEXT_DETAIL -> "ultra sharp edges, high legibility fine lines and signs"
     }
     return if (zoomRatio >= 15f) {

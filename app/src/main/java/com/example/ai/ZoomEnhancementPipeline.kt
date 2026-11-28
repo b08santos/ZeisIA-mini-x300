@@ -165,6 +165,7 @@ class ZoomEnhancementPipeline(
     val inputH = refFrame.height
 
     val fused = when {
+      frames.size > 1 && useCloudAi -> MultiFrameFusion.fuseFrames(frames)
       frames.size > 1 && totalZoom >= 1.8f -> MultiFrameFusion.fuseSubpixelDrizzle(
         frames = frames,
         drizzleScale = 2,
@@ -216,10 +217,9 @@ class ZoomEnhancementPipeline(
       } else {
         rawCloud
       }
-      val polishedCloud = FlagshipImageEnhancer.polishCloudResult(
+      val polishedCloud = FlagshipImageEnhancer.gentleCloudColorFinish(
         source = sizedCloud,
         preset = preset,
-        zoomRatio = totalZoom,
       )
       if (polishedCloud !== sizedCloud) sizedCloud.recycle()
 
@@ -446,10 +446,9 @@ class ZoomEnhancementPipeline(
       } else {
         rawCloud
       }
-      val cloudBitmap = FlagshipImageEnhancer.polishCloudResult(
+      val cloudBitmap = FlagshipImageEnhancer.gentleCloudColorFinish(
         source = sizedCloud,
         preset = newPreset,
-        zoomRatio = current.telemetry.totalZoom,
       )
       if (cloudBitmap !== sizedCloud) sizedCloud.recycle()
       val originalResized = if (

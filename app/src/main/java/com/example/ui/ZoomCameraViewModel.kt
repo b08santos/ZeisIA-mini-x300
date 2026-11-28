@@ -183,7 +183,7 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
       _uiState.update {
         it.copy(
           statusBanner = if (nextEnabled) {
-            "IA Generativa Grátis ativada (FLUX Kontext + SeedVR2)"
+            "IA Generativa Grátis ativada (Qwen Edit + SeedVR2)"
           } else {
             "Motor Offline ${srEngine.activeEngineLabel} ativado (ilimitado)"
           },

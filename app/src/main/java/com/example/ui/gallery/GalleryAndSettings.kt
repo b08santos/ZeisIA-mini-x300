@@ -448,7 +448,7 @@ fun SettingsBottomSheet(
                 Text(
                   text = when (engine) {
                     FreeCloudEngine.AUTO -> "Auto"
-                    FreeCloudEngine.TILE_PRO -> "FLUX Pro"
+                    FreeCloudEngine.TILE_PRO -> "Qwen Edit"
                     FreeCloudEngine.FINEGRAIN_DIFFUSION -> "Finegrain"
                     FreeCloudEngine.AURASR_V2 -> "AuraSR"
                   },

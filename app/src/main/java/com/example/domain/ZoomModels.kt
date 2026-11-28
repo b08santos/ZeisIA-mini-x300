@@ -75,8 +75,8 @@ enum class FreeCloudEngine(
   val displayName: String,
   val shortBadge: String,
 ) {
-  AUTO("Automático (FLUX Kontext → SeedVR2 → Finegrain)", "IA Grátis"),
-  TILE_PRO("FLUX Kontext (Edição Fotorrealista)", "FLUX Kontext"),
+  AUTO("Automático (Qwen Edit → SeedVR2 → Finegrain)", "IA Grátis"),
+  TILE_PRO("Qwen Edit PRO (Redesenho IA)", "Qwen Edit"),
   FINEGRAIN_DIFFUSION("Finegrain (Difusão Fiel)", "Finegrain"),
   AURASR_V2("AuraSR-v2 (GigaGAN 4x Rápido)", "AuraSR-v2"),
 }

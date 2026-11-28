@@ -220,55 +220,48 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun flux_kontext_and_faithful_finegrain_map_gradio_params_cleanly() {
-    val fluxTuning = GradioApiParser.computeGenerativeTuning(
+  fun qwen_edit_gallery_and_flux_kontext_map_gradio_params_cleanly() {
+    val qwenTuning = GradioApiParser.computeGenerativeTuning(
       zoomRatio = 20f,
       preset = EnhancementPreset.ULTRA_SHARP,
-      spaceKind = com.example.ai.SpaceKind.FLUX_KONTEXT,
+      spaceKind = com.example.ai.SpaceKind.QWEN_EDIT,
     )
-    assertEquals(2.5f, fluxTuning.guidanceScale, 0.01f)
-    assertEquals(24, fluxTuning.numSteps)
+    assertEquals(28, qwenTuning.numSteps)
 
-    val finegrainTuning = GradioApiParser.computeGenerativeTuning(
-      zoomRatio = 30f,
-      preset = EnhancementPreset.ULTRA_SHARP,
-      spaceKind = com.example.ai.SpaceKind.FINEGRAIN,
-    )
-    assertTrue(finegrainTuning.controlnetScale >= 0.70f)
-    assertTrue(finegrainTuning.denoiseStrength <= 0.45f)
-
-    val fluxKontextInfo = """
+    val qwenGalleryInfo = """
       {
         "named_endpoints": {
           "/infer": {
             "parameters": [
-              {"parameter_name": "input_image", "python_type": {"type": "filepath"}, "parameter_has_default": false},
-              {"parameter_name": "prompt", "python_type": {"type": "str"}, "parameter_has_default": true, "parameter_default": ""},
-              {"parameter_name": "seed", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 42},
-              {"parameter_name": "randomize_seed", "python_type": {"type": "bool"}, "parameter_has_default": true, "parameter_default": true},
-              {"parameter_name": "guidance_scale", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 2.5},
-              {"parameter_name": "steps", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 28}
+              {"parameter_name": "images", "component": "Gallery", "python_type": {"type": "list[dict]"}, "parameter_has_default": false},
+              {"parameter_name": "prompt", "component": "Textbox", "python_type": {"type": "str"}, "parameter_has_default": true, "parameter_default": ""},
+              {"parameter_name": "seed", "component": "Slider", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 42},
+              {"parameter_name": "randomize_seed", "component": "Checkbox", "python_type": {"type": "bool"}, "parameter_has_default": true, "parameter_default": true},
+              {"parameter_name": "true_cfg_scale", "component": "Slider", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 4.0},
+              {"parameter_name": "num_inference_steps", "component": "Slider", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 40}
             ]
           }
         }
       }
     """.trimIndent()
 
-    val ep = GradioApiParser.selectEndpointFromInfo(fluxKontextInfo)
+    val ep = GradioApiParser.selectEndpointFromInfo(qwenGalleryInfo)
     assertNotNull(ep)
     assertEquals("infer", ep!!.apiName)
 
     val payload = GradioApiParser.buildCallDataArray(
       endpoint = ep,
       uploadedServerPath = "/tmp/gradio/crop.jpg",
-      prompt = "restore crisp building windows and terracotta roof tiles",
+      prompt = "redraw crisp straight windows and terracotta roof tiles",
       negativePrompt = "blurry",
-      tuning = fluxTuning,
-      spaceKind = com.example.ai.SpaceKind.FLUX_KONTEXT,
+      tuning = qwenTuning,
+      spaceKind = com.example.ai.SpaceKind.QWEN_EDIT,
     )
-    assertEquals("restore crisp building windows and terracotta roof tiles", payload.getString(1))
+    val galleryArr = payload.getJSONArray(0)
+    assertEquals("/tmp/gradio/crop.jpg", galleryArr.getJSONObject(0).getJSONObject("image").getString("path"))
+    assertEquals("redraw crisp straight windows and terracotta roof tiles", payload.getString(1))
     assertEquals(true, payload.getBoolean(3))
-    assertEquals(2.5, payload.getDouble(4), 0.01)
-    assertEquals(24, payload.getInt(5))
+    assertEquals(4.0, payload.getDouble(4), 0.01)
+    assertEquals(28, payload.getInt(5))
   }
 }

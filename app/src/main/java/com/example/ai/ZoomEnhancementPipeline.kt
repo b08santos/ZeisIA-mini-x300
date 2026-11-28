@@ -175,8 +175,39 @@ class ZoomEnhancementPipeline(
     }
 
     if (useCloudAi && totalZoom >= 1.5f) {
+      val fusedLongForCloud = max(fused.width, fused.height)
+      val cloudSource: Bitmap = if (totalZoom >= 10f || fusedLongForCloud <= 520) {
+        val preTargetLong = 256
+        val preInput = if (fusedLongForCloud > preTargetLong) {
+          val ratio = preTargetLong.toFloat() / fusedLongForCloud
+          Bitmap.createScaledBitmap(
+            fused,
+            (fused.width * ratio).roundToInt().coerceAtLeast(64),
+            (fused.height * ratio).roundToInt().coerceAtLeast(64),
+            true,
+          )
+        } else {
+          fused
+        }
+        val (preCleaned, preModelUsed) = runCatching {
+          superResolutionEngine.upscale4x(preInput, offlineAiModel)
+        }.getOrElse { fused to false }
+        if (preInput !== fused && preInput !== refFrame) {
+          preInput.recycle()
+        }
+        if (preModelUsed) {
+          if (fused !== refFrame) fused.recycle()
+          preCleaned
+        } else {
+          if (preCleaned !== fused && preCleaned !== refFrame) preCleaned.recycle()
+          fused
+        }
+      } else {
+        fused
+      }
+
       val cloudOut = CloudSuperEnhancer.enhancePhoto(
-        source = fused,
+        source = cloudSource,
         zoomRatio = totalZoom,
         preset = preset,
         lensProfile = lensProfile,
@@ -194,7 +225,7 @@ class ZoomEnhancementPipeline(
       val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
       return@withContext CaptureResult(
         originalCropBitmap = originalCompare,
-        baseSrBitmap = fused,
+        baseSrBitmap = cloudSource,
         enhancedBitmap = cloudBitmap,
         savedUri = null,
         telemetry = PipelineTelemetry(

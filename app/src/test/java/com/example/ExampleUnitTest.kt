@@ -214,7 +214,54 @@ class ExampleUnitTest {
     val settings = UserSettings()
     assertEquals(OfflineAiModel.AUTO, settings.offlineAiModel)
     assertEquals(FreeCloudEngine.AUTO, settings.freeCloudEngine)
+    assertTrue(FreeCloudEngine.entries.contains(FreeCloudEngine.TILE_PRO))
     assertTrue(OfflineAiModel.ULTRASHARP_V2.downloadUrl!!.startsWith("https://huggingface.co/Kim2091/UltraSharpV2/"))
     assertTrue(OfflineAiModel.SWIN2SR_REAL.downloadUrl!!.startsWith("https://huggingface.co/Xenova/swin2SR-realworld-sr-x4-64-bsrgan-psnr/"))
+  }
+
+  @Test
+  fun extreme_zoom_activates_aggressive_generative_tuning_and_tile_pro_params() {
+    val lowZoomTuning = GradioApiParser.computeGenerativeTuning(zoomRatio = 5f, preset = EnhancementPreset.NATURAL)
+    val extremeTuning = GradioApiParser.computeGenerativeTuning(zoomRatio = 50f, preset = EnhancementPreset.ULTRA_SHARP)
+
+    assertTrue(extremeTuning.denoiseStrength > lowZoomTuning.denoiseStrength)
+    assertTrue(extremeTuning.creativity >= 0.70f)
+    assertTrue(extremeTuning.controlnetScale < lowZoomTuning.controlnetScale)
+    assertEquals(1024, extremeTuning.targetResolution)
+    assertTrue(extremeTuning.numSteps >= 22)
+
+    val tileUpscalerInfo = """
+      {
+        "named_endpoints": {
+          "/gradio_process_image": {
+            "parameters": [
+              {"parameter_name": "input_image", "python_type": {"type": "filepath"}, "parameter_has_default": false},
+              {"parameter_name": "resolution", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 512},
+              {"parameter_name": "num_inference_steps", "python_type": {"type": "int"}, "parameter_has_default": true, "parameter_default": 20},
+              {"parameter_name": "strength", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 0.4},
+              {"parameter_name": "hdr", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 0.0},
+              {"parameter_name": "guidance_scale", "python_type": {"type": "float"}, "parameter_has_default": true, "parameter_default": 3.0}
+            ]
+          }
+        }
+      }
+    """.trimIndent()
+
+    val ep = GradioApiParser.selectEndpointFromInfo(tileUpscalerInfo)
+    assertNotNull(ep)
+    assertEquals("gradio_process_image", ep!!.apiName)
+
+    val payload = GradioApiParser.buildCallDataArray(
+      endpoint = ep,
+      uploadedServerPath = "/tmp/gradio/crop.jpg",
+      prompt = "crisp brick wall and foliage",
+      negativePrompt = "blurry",
+      tuning = extremeTuning,
+    )
+    assertEquals(1024, payload.getInt(1))
+    assertEquals(24, payload.getInt(2))
+    assertEquals(0.65, payload.getDouble(3), 0.01)
+    assertEquals(0.40, payload.getDouble(4), 0.01)
+    assertEquals(6.5, payload.getDouble(5), 0.01)
   }
 }

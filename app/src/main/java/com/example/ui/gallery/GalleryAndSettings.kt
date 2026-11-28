@@ -448,14 +448,15 @@ fun SettingsBottomSheet(
                 Text(
                   text = when (engine) {
                     FreeCloudEngine.AUTO -> "Auto"
-                    FreeCloudEngine.FINEGRAIN_DIFFUSION -> "Difusão"
+                    FreeCloudEngine.TILE_PRO -> "Tile PRO"
+                    FreeCloudEngine.FINEGRAIN_DIFFUSION -> "Finegrain"
                     FreeCloudEngine.AURASR_V2 -> "AuraSR"
                   },
                   style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                   color = if (selected) ObsidianBg else Color.White,
                   textAlign = TextAlign.Center,
                   maxLines = 1,
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp),
+                  modifier = Modifier.padding(horizontal = 4.dp, vertical = 9.dp),
                 )
               }
             }

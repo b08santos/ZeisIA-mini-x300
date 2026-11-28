@@ -183,7 +183,7 @@ class ZoomCameraViewModel(application: Application) : AndroidViewModel(applicati
       _uiState.update {
         it.copy(
           statusBanner = if (nextEnabled) {
-            "IA Grátis na Nuvem ativada (Finegrain + AuraSR-v2)"
+            "IA Generativa Grátis ativada (Tile PRO + Finegrain + SUPIR)"
           } else {
             "Motor Offline ${srEngine.activeEngineLabel} ativado (ilimitado)"
           },

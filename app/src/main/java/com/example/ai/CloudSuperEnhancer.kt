@@ -8,7 +8,7 @@ import com.example.domain.ZoomMath
 
 /**
  * 100% Free Generative Cloud Restoration façade backed by public Hugging Face ZeroGPU
- * endpoints (`Finegrain Image Enhancer` Diffusion + `AuraSR-v2` GigaGAN).
+ * endpoints (`Tile-Upscaler PRO`, `Finegrain Image Enhancer`, `SUPIR`, and `AuraSR-v2`).
  * Requires zero credit card or Google Cloud billing.
  */
 object CloudSuperEnhancer {

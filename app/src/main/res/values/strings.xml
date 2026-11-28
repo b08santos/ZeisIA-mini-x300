@@ -29,7 +29,7 @@
     <string name="gallery_empty_subtitle">Tire uma foto com zoom normal ou até 100x para vê-la aprimorada aqui.</string>
     <string name="settings_title">Motores de IA • 100% Grátis</string>
     <string name="settings_cloud_ai_title">IA Generativa na Nuvem Grátis (IA+)</string>
-    <string name="settings_cloud_ai_desc">Usa servidores gratuitos GPU (Finegrain Difusão + AuraSR-v2 GigaGAN), sem cartão e sem cobrança.</string>
+    <string name="settings_cloud_ai_desc">Usa servidores gratuitos GPU (Tile PRO Difusão + Finegrain + SUPIR + AuraSR-v2), sem cartão e sem cobrança.</string>
     <string name="settings_multiframe_title">Fusão Subpixel Drizzle (Burst 4–8x)</string>
     <string name="settings_multiframe_desc">Combina até 8 quadros com alinhamento subpixel 2x no zoom ≥ 1,8x para extrair detalhe real sem fantasmas.</string>
     <string name="settings_autosave_title">Salvar automaticamente na galeria</string>
